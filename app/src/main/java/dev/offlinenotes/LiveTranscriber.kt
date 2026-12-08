@@ -47,7 +47,7 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         private const val MIN_SPEECH_FRAMES = 5      // skip chunks with less speech than this
     }
 
-    private class Chunk(val samples: FloatArray, val offsetSec: Long)
+    private class Chunk(val samples: FloatArray, val offsetSec: Long, val cutAt: Long = SystemClock.elapsedRealtime())
     private val poison = Chunk(FloatArray(0), -1)
 
     private val queue = LinkedBlockingQueue<Chunk>()
@@ -72,14 +72,24 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
     private var frameAcc = 0.0
     private var frameN = 0
 
+    // Stats for nerds, touched only by the worker thread.
+    private var finals = 0
+    private var partials = 0
+    private var audioMs = 0L
+    private var workMs = 0L
+
     init {
         _state.value = LiveState(active = true)
+        Nerd.reset()
         Native.resetCancel() // a cancelled note job earlier must not abort these chunks
     }
 
     private val worker = thread(name = "live-whisper") {
         val handle = try {
-            Native.whisperOpen(modelPath)
+            val t = SystemClock.elapsedRealtime()
+            Native.whisperOpen(modelPath).also {
+                Nerd.set("Whisper", "${java.io.File(modelPath).name}, wczytany w ${SystemClock.elapsedRealtime() - t} ms")
+            }
         } catch (e: Throwable) {
             // Throwable: an unsupported CPU fails in Native's initializer with an Error.
             val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message
@@ -94,12 +104,16 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
                 if (handle == 0L) continue
                 if (c == null) {
                     val p = partial.getAndSet(null) ?: continue
+                    partials++
                     val text = decode(handle, p).lineSequence().joinToString(" ") { it.substringAfter("] ").trim() }.trim()
                     // A final chunk cut meanwhile makes this text stale; it would flash back.
                     if (queue.isEmpty()) _state.update { it.copy(partial = text) }
                     continue
                 }
                 val out = decode(handle, c)
+                finals++
+                Nerd.set("Fragmenty", "$finals gotowych, $partials podglądów")
+                Nerd.set("Opóźnienie tekstu", "%.1f s od pauzy do tekstu".format((SystemClock.elapsedRealtime() - c.cutAt) / 1000f))
                 NotePipeline.appendLines(out, plain, stamped)
                 _state.update { it.copy(text = stamped.toString(), queued = queue.size, partial = "") }
             }
@@ -117,7 +131,13 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
             _state.update { it.copy(error = e.message) }
             ""
         } finally {
-            Log.d(TAG, "live: %.1f s of audio in %d ms".format(c.samples.size / SAMPLE_RATE.toFloat(), SystemClock.elapsedRealtime() - t0))
+            val ms = SystemClock.elapsedRealtime() - t0
+            val sec = c.samples.size / SAMPLE_RATE.toFloat()
+            Log.d(TAG, "live: %.1f s of audio in %d ms".format(sec, ms))
+            audioMs += (sec * 1000).toLong(); workMs += ms
+            Nerd.set("Ostatnie dekodowanie", "%.1f s audio w %d ms".format(sec, ms))
+            Nerd.set("Whisper: tempo", "${Nerd.speed(audioMs, workMs)} (z podglądami)")
+            Nerd.set("Kolejka", "${queue.size}")
         }
     }
 

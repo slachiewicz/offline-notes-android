@@ -2,13 +2,18 @@ package dev.offlinenotes
 
 /** Callbacks from native code; both run on the thread that called into [Native]. */
 interface NativeListener {
-    /** [stage] is [LOADING] (the model file) or [READING] (the prompt). */
+    /**
+     * [stage] is [LOADING] (the model file) or [READING] (the prompt), with a
+     * percentage; or [PROMPT_TOKENS] or [CONTEXT], with the value itself.
+     */
     fun onStage(stage: Int, percent: Int)
     fun onText(bytes: ByteArray)
 
     companion object {
         const val LOADING = 0
         const val READING = 1
+        const val PROMPT_TOKENS = 2
+        const val CONTEXT = 3
     }
 }
 

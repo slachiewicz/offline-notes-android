@@ -28,6 +28,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,8 +96,10 @@ import androidx.core.content.IntentCompat
 import dev.offlinenotes.ui.AppIcons
 import dev.offlinenotes.ui.AppTheme
 import dev.offlinenotes.ui.RecordRed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -115,6 +118,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleShare(intent) // not again after a rotation
+        nerdOpen = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("nerd", false)
         setContent { AppTheme { Screen() } }
     }
 
@@ -349,6 +353,7 @@ class MainActivity : ComponentActivity() {
             }
             LevelBars(levels, MaterialTheme.colorScheme.tertiary)
             if (live.active || live.text.isNotEmpty()) LiveText(live, tall = true)
+            if (live.active) NerdStats()
             Button(
                 onClick = { RecordingService.stop(this@MainActivity) },
                 colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
@@ -388,6 +393,7 @@ class MainActivity : ComponentActivity() {
                 Text("W kolejce: ${live.queued}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             LiveText(live)
+            NerdStats()
         }
     }
 
@@ -422,6 +428,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            NerdStats()
             OutlinedButton(onClick = vm::cancel) { Text("Przerwij") }
         }
     }
@@ -469,6 +476,52 @@ class MainActivity : ComponentActivity() {
                     LinearProgressIndicator(progress = { shown }, modifier = mod)
                 } else {
                     LinearProgressIndicator(modifier = mod)
+                }
+            }
+        }
+    }
+
+    /** Folded by default; the choice is remembered across notes and app starts. */
+    private var nerdOpen by mutableStateOf(false)
+
+    @Composable
+    private fun NerdStats() {
+        val rows by Nerd.rows.collectAsState()
+        var device by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+        LaunchedEffect(nerdOpen) {
+            while (isActive && nerdOpen) {
+                device = withContext(Dispatchers.IO) { Nerd.device(this@MainActivity) }
+                delay(1000)
+            }
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.animateContentSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        nerdOpen = !nerdOpen
+                        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("nerd", nerdOpen).apply()
+                    }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Statystyki dla nerdów", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text(if (nerdOpen) "▾" else "▸", style = MaterialTheme.typography.labelLarge)
+                }
+                if (nerdOpen) {
+                    (rows.toList() + device).forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                            Text(
+                                k, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(0.42f),
+                            )
+                            Text(
+                                v, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(0.58f),
+                            )
+                        }
+                    }
                 }
             }
         }

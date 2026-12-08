@@ -79,6 +79,7 @@ object NoteRunner {
         if (_state.value.busy) return false
         val app = ctx.applicationContext
         _state.value = RunState(busy = true, phases = phasesFor(req), compressing = _state.value.compressing)
+        Nerd.reset()
         Native.resetCancel()
         hold(app)
         job = scope.launch {

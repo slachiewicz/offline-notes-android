@@ -51,7 +51,11 @@ class NotePipeline(private val ctx: Context) {
             val plain = StringBuilder()
             val stamped = StringBuilder()
             onStep(Step.LoadingWhisper)
+            val tLoad = SystemClock.elapsedRealtime()
             val handle = Native.whisperOpen(whisper.file(ctx).path)
+            Nerd.set("Whisper", "${whisper.file(ctx).name}, wczytany w ${SystemClock.elapsedRealtime() - tLoad} ms")
+            Nerd.set("Audio", "%.1f s".format(total / SAMPLE_RATE.toFloat()))
+            val tStart = SystemClock.elapsedRealtime()
             onStep(Step.Transcribing(0, ""))
             // A window is up to 3 minutes, so between windows the bar would stand
             // still; this thread moves it with Whisper's own progress meanwhile.
@@ -63,6 +67,7 @@ class NotePipeline(private val ctx: Context) {
                         Thread.sleep(500)
                         val (start, len) = window.get()
                         val done = start + len * Native.whisperProgress().coerceIn(0, 100) / 100
+                        Nerd.set("Whisper: tempo", Nerd.speed(done * 1000 / SAMPLE_RATE, SystemClock.elapsedRealtime() - tStart))
                         onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
                     } catch (_: Throwable) {
                         // Cancelled, or the job ended; the next loop check stops the thread.
@@ -77,7 +82,9 @@ class NotePipeline(private val ctx: Context) {
                         handle, samples, lang.whisperCode, threads,
                         plain.takeLast(200).toString().toByteArray(), start / SAMPLE_RATE, 2,
                     ).toString(Charsets.UTF_8)
-                    Log.i(TAG, "whisper: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), SystemClock.elapsedRealtime() - t0))
+                    val ms = SystemClock.elapsedRealtime() - t0
+                    Log.i(TAG, "whisper: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), ms))
+                    Nerd.set("Whisper: ostatnie okno", "%.1f s audio w %.1f s".format(samples.size / SAMPLE_RATE.toFloat(), ms / 1000f))
                     synchronized(stamped) { appendLines(out, plain, stamped) }
                     val done = start + samples.size
                     onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
@@ -140,20 +147,48 @@ class NotePipeline(private val ctx: Context) {
         onStep(Step.LoadingLlm(part, parts, 0))
         val t0 = SystemClock.elapsedRealtime()
         var tFirst = 0L
+        var tLoaded = 0L
+        var promptTokens = 0
+        val suffix = if (parts > 1) " ($part/$parts)" else ""
+        Nerd.set("LLM", lang.llm.file(ctx).name)
         val out = Native.generate(
             lang.llm.file(ctx).path,
             lang.system.toByteArray(), prompt.toByteArray(),
             lang.nCtx, 1024, threads,
             object : NativeListener {
                 override fun onStage(stage: Int, percent: Int) {
+                    when (stage) {
+                        NativeListener.PROMPT_TOKENS -> {
+                            promptTokens = percent
+                            tLoaded = SystemClock.elapsedRealtime()
+                            Nerd.set("LLM: wczytanie$suffix", "${tLoaded - t0} ms")
+                            Nerd.set("LLM: prompt$suffix", "$percent tokenów")
+                            return
+                        }
+                        NativeListener.CONTEXT -> {
+                            Nerd.set("LLM: kontekst", "$percent tokenów")
+                            return
+                        }
+                    }
+                    if (stage == NativeListener.READING && tLoaded > 0) {
+                        Nerd.set(
+                            "LLM: czytanie promptu",
+                            Nerd.perSecond(promptTokens * percent / 100, SystemClock.elapsedRealtime() - tLoaded, "tok"),
+                        )
+                    }
                     onStep(
                         if (stage == NativeListener.LOADING) Step.LoadingLlm(part, parts, percent)
                         else Step.ReadingPrompt(part, parts, percent),
                     )
                 }
                 override fun onText(bytes: ByteArray) {
-                    if (tokens == 0) tFirst = SystemClock.elapsedRealtime()
+                    val now = SystemClock.elapsedRealtime()
+                    if (tokens == 0) {
+                        tFirst = now
+                        Nerd.set("LLM: do 1. tokenu$suffix", "${now - t0} ms")
+                    }
                     tokens++ // one callback per token, or fewer when a character spans tokens
+                    Nerd.set("LLM: pisanie", "${Nerd.perSecond(tokens - 1, now - tFirst, "tok")}, $tokens tok.")
                     sb.append(String(bytes, Charsets.UTF_8))
                     onStep(Step.Writing(part, parts, sb.toString(), tokens))
                 }

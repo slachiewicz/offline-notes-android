@@ -77,6 +77,9 @@ struct Listener {
     // Stages reported through onStage(stage, percent); see NativeListener.
     static constexpr int LOADING = 0;
     static constexpr int READING = 1;
+    // Facts for the stats screen; the second argument is the value, not a percentage.
+    static constexpr int PROMPT_TOKENS = 2;
+    static constexpr int CONTEXT = 3;
 
     Listener(JNIEnv *e, jobject o) : env(e), obj(o) {
         jclass c = env->GetObjectClass(o);
@@ -290,6 +293,8 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
 
     llama_batch_ext *batch = llama_batch_ext_init(ctx);
     const int n_batch = (int) llama_n_batch(ctx);
+    listener.stage(Listener::PROMPT_TOKENS, n_prompt);
+    listener.stage(Listener::CONTEXT, n_ctx);
 
     auto fill = [&](const llama_token *t, int n, llama_pos pos0) {
         llama_batch_ext_clear(batch);
