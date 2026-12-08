@@ -15,12 +15,17 @@ const val SAMPLE_RATE = 16_000
 
 /**
  * Decodes any audio file Android can read (WAV, MP3, M4A/AAC, OGG/Opus — the
- * formats a Plaud export or a phone recorder produces) to 16 kHz mono float,
- * which is what Whisper expects. Decoding and resampling are streamed, so a
- * one-hour 48 kHz stereo file never sits in memory at its original rate.
+ * formats a Plaud export or a phone recorder produces) to 16 kHz mono 16-bit
+ * PCM in [out], which [PcmWindows] then reads for Whisper a few minutes at a
+ * time. Nothing is held in memory, so the length of the meeting does not matter
+ * (an hour is 115 MB on disk).
  */
 object AudioDecoder {
-    fun decode(ctx: Context, uri: Uri, onProgress: (Float) -> Unit = {}): FloatArray {
+    fun decodeToFile(ctx: Context, uri: Uri, out: File, onProgress: (Float) -> Unit = {}) {
+        PcmSink(out).use { sink -> decode(ctx, uri, sink, onProgress) }
+    }
+
+    private fun decode(ctx: Context, uri: Uri, sink: PcmSink, onProgress: (Float) -> Unit) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -66,12 +71,12 @@ object AudioDecoder {
                         channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         pcmFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                             f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                        resampler = Resampler(f.getInteger(MediaFormat.KEY_SAMPLE_RATE), SAMPLE_RATE)
+                        resampler = Resampler(f.getInteger(MediaFormat.KEY_SAMPLE_RATE), SAMPLE_RATE, sink::write)
                     }
                     outIdx >= 0 -> {
                         val out = codec.getOutputBuffer(outIdx)!!.order(ByteOrder.nativeOrder())
                         out.limit(info.offset + info.size).position(info.offset)
-                        val r = resampler ?: Resampler(inFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE), SAMPLE_RATE)
+                        val r = resampler ?: Resampler(inFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE), SAMPLE_RATE, sink::write)
                             .also { resampler = it }
                         feedMono(out, channels, pcmFloat, r)
                         codec.releaseOutputBuffer(outIdx, false)
@@ -81,7 +86,6 @@ object AudioDecoder {
             }
             codec.stop()
             onProgress(1f)
-            return resampler?.result() ?: FloatArray(0)
         } finally {
             codec?.release() // also on an error or a cancel thrown from onProgress
             extractor.release()
@@ -112,12 +116,7 @@ object AudioDecoder {
  * each output period (a crude low-pass that is enough for speech recognition);
  * upsampling interpolates linearly.
  */
-private class Resampler(private val inRate: Int, private val outRate: Int) {
-    private val chunks = ArrayList<FloatArray>()
-    private var cur = FloatArray(1 shl 16)
-    private var curLen = 0
-    private var total = 0L
-
+private class Resampler(private val inRate: Int, private val outRate: Int, private val emit: (Float) -> Unit) {
     private val step = inRate.toDouble() / outRate // input samples per output sample
     private var nextOut = 0.0                    // input position of the next output sample
     private var inPos = 0L
@@ -144,22 +143,63 @@ private class Resampler(private val inRate: Int, private val outRate: Int) {
         inPos++
     }
 
-    private fun emit(v: Float) {
-        if (curLen == cur.size) {
-            chunks.add(cur); cur = FloatArray(1 shl 16); curLen = 0
-        }
-        cur[curLen++] = v
-        total++
+}
+
+/** Buffered writer of 16 kHz mono 16-bit little-endian PCM, without a header. */
+internal class PcmSink(file: File) : AutoCloseable {
+    private val out = java.io.BufferedOutputStream(java.io.FileOutputStream(file), 1 shl 16)
+
+    fun write(x: Float) {
+        val v = (x.coerceIn(-1f, 1f) * 32767f).toInt()
+        out.write(v and 0xFF)
+        out.write((v shr 8) and 0xFF)
     }
 
-    fun result(): FloatArray {
-        val out = FloatArray(total.toInt())
-        var p = 0
-        for (c in chunks) {
-            c.copyInto(out, p); p += c.size
+    override fun close() = out.close()
+}
+
+/**
+ * Reads raw 16 kHz mono PCM16 (from [AudioDecoder.decodeToFile]) as windows of
+ * about [windowSec] seconds. Each window ends at the quietest 100 ms in its
+ * last 10 seconds, so a cut rarely splits a word.
+ */
+class PcmWindows(private val file: File, private val windowSec: Int = 180) {
+    val totalSamples: Long get() = file.length() / 2
+
+    fun forEach(block: (samples: FloatArray, startSample: Long) -> Unit) {
+        val window = windowSec * SAMPLE_RATE
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            var pos = 0L
+            val total = totalSamples
+            while (pos < total) {
+                val want = minOf(window.toLong(), total - pos).toInt()
+                val bytes = ByteArray(want * 2)
+                raf.seek(pos * 2)
+                raf.readFully(bytes)
+                val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val samples = FloatArray(want) { bb.get() / 32768f }
+                val len = if (pos + want < total) quietestCut(samples) else want
+                block(if (len == want) samples else samples.copyOf(len), pos)
+                pos += len
+            }
         }
-        cur.copyInto(out, p, 0, curLen)
-        return out
+    }
+
+    private fun quietestCut(s: FloatArray): Int {
+        val frame = SAMPLE_RATE / 10
+        val from = maxOf(frame, s.size - 10 * SAMPLE_RATE)
+        var best = s.size
+        var bestEnergy = Double.MAX_VALUE
+        var i = from
+        while (i + frame <= s.size) {
+            var e = 0.0
+            for (j in i until i + frame) e += s[j] * s[j]
+            if (e < bestEnergy) {
+                bestEnergy = e; best = i + frame / 2
+            }
+            i += frame
+        }
+        return best
     }
 }
 

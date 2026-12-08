@@ -25,15 +25,27 @@ checks the "who" column: a name that does not occur in the transcript is
 flagged above the note. A transcript too long for the model's context is split
 into parts, each part gets its own note, and the part notes are merged.
 
-Making the note runs in the open app, which keeps the screen on while it works;
-it is not a background job. Leave the app open until the note appears.
+Making the note runs in a foreground service with a notification and a partial
+wake lock, so it continues with the screen off or the app closed. Recording
+holds a wake lock too, so live transcription keeps up with the screen off.
+Android 15 and later stop such a service after six hours; the note is then
+cancelled and the recording kept.
+
+A file is transcribed in windows of about three minutes on one Whisper context.
+Each window ends at the quietest 100 ms in its last 10 seconds, so a cut rarely
+splits a word, and the end of the text so far is passed on as a prompt. The
+decoded audio goes to a temporary file (115 MB per hour), not to memory, so the
+length of the meeting does not matter.
 
 ## Live transcription
 
 With live mode on (the default), the recording is cut at pauses in speech
 (chunks of 5 to 20 seconds) and each chunk goes to Whisper small while the
 meeting continues; text appears after the pause that ends its chunk. Near-silent
-chunks are skipped, because Whisper invents text for silence. When the meeting
+chunks are skipped, because Whisper invents text for silence. Silence is
+measured against the background level, taken as the 10th percentile of
+loudness over the last 30 seconds, so dense talk does not raise the bar until
+speech counts as quiet. The thresholds are not yet tuned on a device. When the meeting
 ends, the note is written from the live transcript, or, with "popraw
 transkrypcję", from a second pass over the whole recording with Whisper turbo.
 If the phone cannot keep up, chunks queue and the text catches up after the
@@ -46,8 +58,9 @@ cut short by a dead battery is still readable. Once the note is saved, the WAV i
 compressed to Opus in OGG at 24 kb/s (about 11 MB per hour), or to AAC in M4A on
 a phone without an Opus encoder. With "Usuń nagranie po zrobieniu notatki" the
 audio is deleted and only the note and transcript stay. A run that fails or is
-cancelled keeps the WAV in the app's private storage; the app has no screen yet
-to list such recordings or run them again.
+cancelled keeps the WAV. The "Nagrania" list shows every recording kept in the
+app, marks WAVs that have no note yet, and can make a note from any of them
+again or delete it.
 
 An imported file is read where it is; the app does not copy, compress or delete
 it.
@@ -81,10 +94,9 @@ Export the recording as an audio file in the Plaud app and share it to
 summaries run in Plaud's cloud; this app only needs the audio file.
 
 Any audio file Android can decode works (MP3, M4A, OGG, WAV); it is converted
-to 16 kHz mono for Whisper. Sharing works for files the sending app marks as
-audio; pick any other file with "Importuj nagranie". The whole decoded recording
-is held in memory (about 230 MB per hour, and briefly twice that), so a long
-file may not fit.
+to 16 kHz mono for Whisper. The app accepts shared files marked as audio, Ogg
+or generic binary (`application/octet-stream`), which some apps use for
+recordings; a file with no audio track is refused with a message.
 
 ## Privacy
 

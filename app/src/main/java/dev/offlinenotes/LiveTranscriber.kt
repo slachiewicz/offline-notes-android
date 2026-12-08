@@ -51,12 +51,18 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
     private var bufStart = 0L       // sample index of buf[0] in the recording
     private var quietFrames = 0
     private var speechFrames = 0
-    private var noiseFloor = 0.01f
+    // Background level: the 10th percentile of frame loudness over the last 30 s.
+    // A running average drifts up during dense talk until speech counts as quiet;
+    // a low percentile stays on the pauses between words.
+    private val recentRms = FloatArray(300)
+    private var recentN = 0
+    private var recentPos = 0
     private var frameAcc = 0.0
     private var frameN = 0
 
     init {
         _state.value = LiveState(active = true)
+        Native.resetCancel() // a cancelled note job earlier must not abort these chunks
     }
 
     private val worker = thread(name = "live-whisper") {
@@ -73,16 +79,13 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
                 if (handle == 0L) continue
                 val prompt = plain.takeLast(200).toString().toByteArray()
                 val out = try {
-                    Native.whisperChunk(handle, c.samples, lang.whisperCode, threads, prompt, c.offsetSec)
+                    Native.whisperChunk(handle, c.samples, lang.whisperCode, threads, prompt, c.offsetSec, 1)
                         .toString(Charsets.UTF_8)
                 } catch (e: Exception) {
                     _state.update { it.copy(error = e.message) }
                     ""
                 }
-                out.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-                    stamped.append(line.trim()).append('\n')
-                    plain.append(line.substringAfter("] ").trim()).append('\n')
-                }
+                NotePipeline.appendLines(out, plain, stamped)
                 _state.update { it.copy(text = stamped.toString(), queued = queue.size) }
             }
         } finally {
@@ -102,8 +105,11 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
     private fun endFrame() {
         val rms = sqrt(frameAcc / frameN).toFloat()
         frameAcc = 0.0; frameN = 0
-        // Track the background level slowly upward, quickly downward.
-        noiseFloor = if (rms < noiseFloor) rms else noiseFloor * 0.995f + rms * 0.005f
+        recentRms[recentPos] = rms
+        recentPos = (recentPos + 1) % recentRms.size
+        if (recentN < recentRms.size) recentN++
+        val sorted = recentRms.copyOf(recentN).also { it.sort() }
+        val noiseFloor = sorted[recentN / 10]
         val speech = rms > maxOf(0.006f, noiseFloor * 2.5f)
         if (speech) {
             speechFrames++; quietFrames = 0

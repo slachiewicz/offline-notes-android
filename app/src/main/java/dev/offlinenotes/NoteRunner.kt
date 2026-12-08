@@ -1,0 +1,135 @@
+package dev.offlinenotes
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.CancellationException
+
+/** One note to make: either audio to transcribe, or a transcript made live. */
+data class NoteRequest(
+    val lang: Language,
+    val audio: Uri? = null,
+    val whisper: ModelFile? = null,
+    val live: LiveTranscript? = null,
+    val recording: File? = null,      // an in-app recording to compress or delete once the note exists
+    val deleteRecording: Boolean = false,
+)
+
+data class RunState(
+    val busy: Boolean = false,
+    val stepLabel: String = "",
+    val progress: Float? = null,
+    val liveText: String = "",
+    val result: NoteResult? = null,
+    val error: String? = null,
+)
+
+/**
+ * Runs note jobs outside the activity, one at a time. The job lives in its own
+ * scope (not a view model), and [ProcessingService] keeps the process in the
+ * foreground with a wake lock while it runs, so a note for a long meeting
+ * finishes with the screen off or the activity closed.
+ */
+object NoteRunner {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val _state = MutableStateFlow(RunState())
+    val state: StateFlow<RunState> = _state
+    private var job: Job? = null
+
+    /** Returns false if a job is already running. */
+    @Synchronized
+    fun start(ctx: Context, req: NoteRequest): Boolean {
+        if (_state.value.busy) return false
+        val app = ctx.applicationContext
+        _state.value = RunState(busy = true, stepLabel = "Przygotowuję", progress = null)
+        Native.resetCancel()
+        ProcessingService.start(app)
+        job = scope.launch {
+            try {
+                val note = make(app, req)
+                // The note is saved; a cancel from here on must not report the run as cancelled.
+                val warnings = withContext(NonCancellable) { storeRecording(req) }
+                _state.update { it.copy(result = note.copy(warnings = note.warnings + warnings)) }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(error = "Przerwano") }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: e.toString()) }
+            } finally {
+                _state.update { it.copy(busy = false, progress = null, stepLabel = "") }
+                ProcessingService.stop(app)
+            }
+        }
+        return true
+    }
+
+    fun cancel() {
+        Native.cancel() // stops Whisper or the LLM mid-run
+        job?.cancel()   // stops decoding and the stages between native calls
+    }
+
+    fun clear() = _state.update { if (it.busy) it else RunState() }
+
+    private suspend fun make(ctx: Context, req: NoteRequest): NoteResult = withContext(Dispatchers.Default) {
+        val lang = req.lang
+        // Steps come from the pipeline's thread; ensureActive turns a cancel into an
+        // exception there, between native calls.
+        val onStep: (Step) -> Unit = { step ->
+            ensureActive()
+            _state.update {
+                when (step) {
+                    is Step.Decoding -> it.copy(stepLabel = "Dekoduję audio", progress = step.fraction)
+                    is Step.Transcribing -> it.copy(
+                        stepLabel = "Transkrypcja (${lang.label})", progress = step.percent / 100f,
+                        liveText = step.transcript.takeLast(4000),
+                    )
+                    is Step.Writing -> it.copy(
+                        stepLabel = if (step.parts == 1) "Piszę notatkę (${lang.llm.label})"
+                        else "Piszę notatkę: część ${step.part} z ${step.parts}",
+                        progress = null, liveText = step.note,
+                    )
+                }
+            }
+        }
+        val pipeline = NotePipeline(ctx)
+        if (req.whisper == null && req.live != null) {
+            pipeline.fromTranscript(req.live.plain, req.live.timestamped, lang, onStep)
+        } else {
+            pipeline.run(req.audio ?: error("Brak nagrania"), lang, req.whisper ?: error("Brak modelu Whisper"), onStep)
+        }
+    }
+
+    /**
+     * After the note is saved: compress the WAV to Opus, or delete it. A failed
+     * run never gets here, so its WAV stays for a retry from the recordings list.
+     */
+    private fun storeRecording(req: NoteRequest): List<String> {
+        val wav = req.recording ?: return emptyList()
+        if (!wav.exists() || wav.extension != "wav") {
+            if (req.deleteRecording) wav.delete()
+            return emptyList()
+        }
+        if (req.deleteRecording) {
+            wav.delete()
+            return emptyList()
+        }
+        _state.update { it.copy(stepLabel = "Kompresuję nagranie", progress = null) }
+        return try {
+            AudioCompressor.compress(wav)
+            wav.delete()
+            emptyList()
+        } catch (e: Exception) {
+            listOf("Nie udało się skompresować nagrania (${e.message}); zostaje plik WAV ${wav.name}")
+        }
+    }
+}

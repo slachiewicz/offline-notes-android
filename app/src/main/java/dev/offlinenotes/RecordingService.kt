@@ -69,6 +69,7 @@ class RecordingService : Service() {
     }
 
     @Volatile private var running = false
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var worker: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -109,6 +110,19 @@ class RecordingService : Service() {
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SAMPLE_RATE),
         )
 
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            _state.value = RecState()
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            android.widget.Toast.makeText(this, "Mikrofon jest niedostępny", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        // Live transcription keeps working with the screen off only if the CPU stays on.
+        wakeLock = getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:recording")
+            .apply { acquire(12L * 60 * 60 * 1000) }
+
         val live = liveModel?.let { LiveTranscriber(it, lang) }
 
         running = true
@@ -138,6 +152,8 @@ class RecordingService : Service() {
             // happens here, off the main thread, and the service stops afterwards.
             val transcript = live?.finish()
             _state.value = RecState(recording = false, seconds = seconds, file = file, live = transcript, lang = lang)
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

@@ -11,15 +11,6 @@ object Native {
         System.loadLibrary("offlinenotes")
     }
 
-    /** Returns the transcript as UTF-8; streams timestamped segments to [listener]. */
-    external fun transcribe(
-        modelPath: String,
-        samples: FloatArray,
-        language: String,
-        threads: Int,
-        listener: NativeListener,
-    ): ByteArray
-
     /**
      * Returns the model's answer as UTF-8. Throws IllegalArgumentException with a
      * `PROMPT_TOO_LONG:` message when the prompt does not fit the context window.
@@ -34,12 +25,20 @@ object Native {
         listener: NativeListener,
     ): ByteArray
 
+    /** Makes the running and every later native call stop until [resetCancel]. */
     external fun cancel()
 
-    /** Opens a Whisper model for live use; returns a handle for [whisperChunk]. */
+    /** Clears the cancel flag; called once when a job or a recording starts. */
+    external fun resetCancel()
+
+    /** Opens a Whisper model; returns a handle for [whisperChunk]. */
     external fun whisperOpen(modelPath: String): Long
 
-    /** Transcribes one chunk; lines are stamped relative to the recording start. */
+    /**
+     * Transcribes one chunk; lines are stamped relative to the start of the
+     * recording. [beamSize] 1 is greedy (live), more is beam search (files).
+     * Throws CancellationException after [cancel].
+     */
     external fun whisperChunk(
         handle: Long,
         samples: FloatArray,
@@ -47,6 +46,7 @@ object Native {
         threads: Int,
         prompt: ByteArray,
         offsetSec: Long,
+        beamSize: Int,
     ): ByteArray
 
     external fun whisperClose(handle: Long)

@@ -1,6 +1,7 @@
 package dev.offlinenotes
 
 import android.content.Context
+import android.net.Uri
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,25 +25,41 @@ class NotePipeline(private val ctx: Context) {
 
     private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8).let { if (it >= 6) 4 else it / 2 + 1 }
 
-    fun run(samples: FloatArray, lang: Language, whisper: ModelFile, onStep: (Step) -> Unit): NoteResult {
+    /**
+     * Decodes [audio] to a temporary PCM file, transcribes it in windows of a few
+     * minutes on one Whisper context, then writes the note. Memory stays flat
+     * whatever the length of the meeting.
+     */
+    fun run(audio: Uri, lang: Language, whisper: ModelFile, onStep: (Step) -> Unit): NoteResult {
         check(whisper.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
 
-        // 1. Transcript, streamed segment by segment.
-        val live = StringBuilder()
-        var pct = 0
-        val plain = Native.transcribe(
-            whisper.file(ctx).path, samples, lang.whisperCode, threads,
-            object : NativeListener {
-                override fun onProgress(percent: Int) {
-                    pct = percent; onStep(Step.Transcribing(pct, live.toString()))
+        val pcm = File(ctx.cacheDir, "decoded.pcm")
+        try {
+            AudioDecoder.decodeToFile(ctx, audio, pcm) { onStep(Step.Decoding(it)) }
+
+            val windows = PcmWindows(pcm)
+            val total = windows.totalSamples.coerceAtLeast(1)
+            val plain = StringBuilder()
+            val stamped = StringBuilder()
+            onStep(Step.Transcribing(0, ""))
+            val handle = Native.whisperOpen(whisper.file(ctx).path)
+            try {
+                windows.forEach { samples, start ->
+                    val out = Native.whisperChunk(
+                        handle, samples, lang.whisperCode, threads,
+                        plain.takeLast(200).toString().toByteArray(), start / SAMPLE_RATE, 2,
+                    ).toString(Charsets.UTF_8)
+                    appendLines(out, plain, stamped)
+                    val done = start + samples.size
+                    onStep(Step.Transcribing((100 * done / total).toInt(), stamped.toString()))
                 }
-                override fun onText(bytes: ByteArray) {
-                    live.append(String(bytes, Charsets.UTF_8)); onStep(Step.Transcribing(pct, live.toString()))
-                }
-            },
-        ).toString(Charsets.UTF_8).trim()
-        val timestamped = live.toString().trim()
-        return fromTranscript(plain, timestamped, lang, onStep)
+            } finally {
+                Native.whisperClose(handle)
+            }
+            return fromTranscript(plain.toString().trim(), stamped.toString().trim(), lang, onStep)
+        } finally {
+            pcm.delete()
+        }
     }
 
     /** Writes the note from a transcript that already exists (live mode). */
@@ -115,6 +132,14 @@ class NotePipeline(private val ctx: Context) {
     }
 
     companion object {
+        /** Splits Whisper's "[hh:mm:ss] text" lines into the plain and the timestamped transcript. */
+        fun appendLines(out: String, plain: StringBuilder, stamped: StringBuilder) {
+            out.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                stamped.append(line.trim()).append('\n')
+                plain.append(line.substringAfter("] ").trim()).append('\n')
+            }
+        }
+
         private const val MERGE_CHARS = 9_000 // part notes merged in one prompt
 
         /** Splits on line boundaries into parts of at most [max] characters. */
@@ -145,7 +170,8 @@ class NotePipeline(private val ctx: Context) {
          */
         fun unsupportedNames(note: String, transcript: String, lang: Language): List<String> {
             val t = transcript.lowercase()
-            val section = note.substringAfter(if (lang == Language.PL) "## Zadania" else "## Action items", "")
+            // Without the expected heading, check every table row in the note rather than none.
+            val section = note.substringAfter(if (lang == Language.PL) "## Zadania" else "## Action items", note)
             // The header row needs no special case: "Kto" and "Who" are placeholders.
             val rows = section.lineSequence().filter { it.trimStart().startsWith("|") && !it.contains("---") }
             val bad = rows.mapNotNull { it.trimStart().split('|').getOrNull(1)?.trim() }

@@ -23,6 +23,7 @@ static std::atomic<bool> g_cancel{false};
 namespace {
 
 void throw_java(JNIEnv *env, const char *cls, const std::string &msg) {
+    if (env->ExceptionCheck()) return;  // a Kotlin callback already threw; let that one surface
     jclass c = env->FindClass(cls);
     if (c) env->ThrowNew(c, msg.c_str());
 }
@@ -76,11 +77,19 @@ struct Listener {
         on_progress = env->GetMethodID(c, "onProgress", "(I)V");
         on_text = env->GetMethodID(c, "onText", "([B)V");
     }
-    void progress(int p) const { env->CallVoidMethod(obj, on_progress, p); }
+    // A Kotlin exception in a callback stops the native loop through the cancel
+    // flag; the pending exception is what the caller then sees.
+    void progress(int p) const {
+        if (env->ExceptionCheck()) return;
+        env->CallVoidMethod(obj, on_progress, p);
+        if (env->ExceptionCheck()) g_cancel = true;
+    }
     void text(const std::string &s) const {
+        if (env->ExceptionCheck()) return;
         jbyteArray a = std_to_bytes(env, s);
         env->CallVoidMethod(obj, on_text, a);
         env->DeleteLocalRef(a);
+        if (env->ExceptionCheck()) g_cancel = true;
     }
 };
 
@@ -96,9 +105,17 @@ std::string stamp(int64_t t) {
 
 }  // namespace
 
+// The cancel flag is shared by every native call. Kotlin clears it once when a
+// job starts (resetCancel), not each call, so a cancel pressed between two
+// calls is not lost.
 extern "C" JNIEXPORT void JNICALL
 Java_dev_offlinenotes_Native_cancel(JNIEnv *, jobject) {
     g_cancel = true;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_offlinenotes_Native_resetCancel(JNIEnv *, jobject) {
+    g_cancel = false;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -107,90 +124,9 @@ Java_dev_offlinenotes_Native_systemInfo(JNIEnv *env, jobject) {
 }
 
 // ---------------------------------------------------------------------------
-// Whisper
-// ---------------------------------------------------------------------------
-
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_offlinenotes_Native_transcribe(JNIEnv *env, jobject, jstring jModel, jfloatArray jSamples,
-                                        jstring jLang, jint threads, jobject jListener) {
-    g_cancel = false;
-    const std::string model = to_std(env, jModel);
-    const std::string lang = to_std(env, jLang);
-    Listener listener(env, jListener);
-
-    whisper_context_params cparams = whisper_context_default_params();
-    cparams.use_gpu = false;
-    whisper_context *ctx = whisper_init_from_file_with_params(model.c_str(), cparams);
-    if (!ctx) {
-        throw_java(env, "java/lang/IllegalStateException", "Cannot load Whisper model: " + model);
-        return nullptr;
-    }
-
-    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    p.n_threads = threads;
-    // The user picks the language before starting, so it is forced here rather
-    // than detected; detection on the first 30 s is unreliable for meetings that
-    // open with small talk in another language.
-    p.language = lang.c_str();
-    p.detect_language = false;
-    p.translate = false;
-    p.print_progress = false;
-    p.print_realtime = false;
-    p.print_timestamps = false;
-    p.print_special = false;
-    p.no_context = false;
-    p.suppress_blank = true;
-    p.beam_search.beam_size = 2;
-
-    p.progress_callback = [](whisper_context *, whisper_state *, int progress, void *ud) {
-        static_cast<Listener *>(ud)->progress(progress);
-    };
-    p.progress_callback_user_data = &listener;
-    p.abort_callback = [](void *) { return g_cancel.load(); };
-    p.abort_callback_user_data = nullptr;
-
-    // Emit each finished segment immediately so the UI can show the transcript growing.
-    p.new_segment_callback = [](whisper_context *c, whisper_state *, int n_new, void *ud) {
-        const int n = whisper_full_n_segments(c);
-        std::string chunk;
-        for (int i = n - n_new; i < n; ++i) {
-            chunk += stamp(whisper_full_get_segment_t0(c, i) / 100);  // centiseconds -> seconds
-            chunk += whisper_full_get_segment_text(c, i);
-            chunk += '\n';
-        }
-        static_cast<Listener *>(ud)->text(chunk);
-    };
-    p.new_segment_callback_user_data = &listener;
-
-    jfloat *samples = env->GetFloatArrayElements(jSamples, nullptr);
-    const jsize n_samples = env->GetArrayLength(jSamples);
-    LOGI("whisper: %d samples (%.1f s), lang=%s, threads=%d", n_samples, n_samples / 16000.0, lang.c_str(), threads);
-    const int rc = whisper_full(ctx, p, samples, n_samples);
-    env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
-
-    if (rc != 0) {
-        whisper_free(ctx);
-        if (g_cancel) {
-            throw_java(env, "java/util/concurrent/CancellationException", "Transcription cancelled");
-        } else {
-            throw_java(env, "java/lang/IllegalStateException", "whisper_full failed: " + std::to_string(rc));
-        }
-        return nullptr;
-    }
-
-    std::string out;
-    const int n = whisper_full_n_segments(ctx);
-    for (int i = 0; i < n; ++i) {
-        out += whisper_full_get_segment_text(ctx, i);
-        out += '\n';
-    }
-    whisper_free(ctx);
-    return std_to_bytes(env, out);
-}
-
-// ---------------------------------------------------------------------------
-// Live transcription: one Whisper context kept open for the whole recording,
-// fed with short chunks cut at pauses in speech.
+// Whisper: one context kept open for a whole recording or file, fed with
+// chunks (cut at pauses when live, or windows of a few minutes for a file),
+// so memory does not grow with the length of the meeting.
 // ---------------------------------------------------------------------------
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -212,13 +148,16 @@ Java_dev_offlinenotes_Native_whisperClose(JNIEnv *, jobject, jlong handle) {
 // (offsetSec is where the chunk starts in the recording).
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jfloatArray jSamples, jstring jLang,
-                                          jint threads, jbyteArray jPrompt, jlong offsetSec) {
+                                          jint threads, jbyteArray jPrompt, jlong offsetSec, jint beamSize) {
     auto *ctx = reinterpret_cast<whisper_context *>(handle);
     const std::string lang = to_std(env, jLang);
     const std::string prompt = bytes_to_std(env, jPrompt);
 
-    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    whisper_full_params p = whisper_full_default_params(beamSize > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+    if (beamSize > 1) p.beam_search.beam_size = beamSize;
     p.n_threads = threads;
+    p.abort_callback = [](void *) { return g_cancel.load(); };
+    p.abort_callback_user_data = nullptr;
     p.language = lang.c_str();
     p.detect_language = false;
     p.translate = false;
@@ -237,7 +176,8 @@ Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jf
     const int rc = whisper_full(ctx, p, samples, n_samples);
     env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
     if (rc != 0) {
-        throw_java(env, "java/lang/IllegalStateException", "whisper_full failed: " + std::to_string(rc));
+        if (g_cancel) throw_java(env, "java/util/concurrent/CancellationException", "Transcription cancelled");
+        else throw_java(env, "java/lang/IllegalStateException", "whisper_full failed: " + std::to_string(rc));
         return nullptr;
     }
 
@@ -258,7 +198,6 @@ Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jf
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyteArray jSystem, jbyteArray jUser,
                                       jint nCtx, jint maxTokens, jint threads, jobject jListener) {
-    g_cancel = false;
     std::call_once(g_backend_once, [] { llama_backend_init(); });
 
     const std::string model_path = to_std(env, jModel);

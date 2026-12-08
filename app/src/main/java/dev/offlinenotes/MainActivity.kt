@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -102,6 +105,7 @@ class MainActivity : ComponentActivity() {
         val ui by vm.ui.collectAsState()
         val rec by RecordingService.state.collectAsState()
         val live by LiveTranscriber.state.collectAsState()
+        val run by NoteRunner.state.collectAsState()
 
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
         // The language comes from the service: the view model may be a new one if the
@@ -114,10 +118,6 @@ class MainActivity : ComponentActivity() {
                 RecordingService.consume()
                 vm.recordingFinished(f, lang, live)
             }
-        }
-        LaunchedEffect(ui.busy || rec.recording || rec.finishing) {
-            if (ui.busy || rec.recording || rec.finishing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
         Scaffold { pad ->
@@ -142,9 +142,9 @@ class MainActivity : ComponentActivity() {
                     Text("Kończę transkrypcję na żywo (w kolejce: ${live.queued})", style = MaterialTheme.typography.titleMedium)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     LiveText(live)
-                } else if (!ui.busy) {
+                } else if (!run.busy) {
                     Button(onClick = { startRecording() }, Modifier.fillMaxWidth().height(56.dp)) { Text("Nagraj spotkanie") }
-                    OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) }, Modifier.fillMaxWidth()) {
                         Text("Importuj nagranie (np. z Plauda)")
                     }
                     Option(ui.liveTranscription, vm::setLive, "Transkrypcja na żywo podczas nagrywania")
@@ -157,17 +157,19 @@ class MainActivity : ComponentActivity() {
                 }
 
                 ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                run.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-                if (ui.busy) {
-                    Text(ui.stepLabel, style = MaterialTheme.typography.titleMedium)
-                    val p = ui.progress
+                if (run.busy) {
+                    Text(run.stepLabel, style = MaterialTheme.typography.titleMedium)
+                    val p = run.progress
                     if (p != null) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth())
                     else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Możesz wygasić ekran: notatka powstaje dalej w tle.", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = vm::cancel) { Text("Przerwij") }
-                    Card { Text(ui.liveText, Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+                    Card { Text(run.liveText, Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
                 }
 
-                ui.result?.let { r ->
+                run.result?.let { r ->
                     r.warnings.forEach { Text("⚠ $it", color = MaterialTheme.colorScheme.error) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { share(r) }) { Text("Udostępnij") }
@@ -180,6 +182,8 @@ class MainActivity : ComponentActivity() {
                     Text("Zapisano: ${r.file.name}", style = MaterialTheme.typography.bodySmall)
                 }
 
+                Spacer(Modifier.height(8.dp))
+                RecordingsSection(ui, rec, run.busy, run.result)
                 Spacer(Modifier.height(8.dp))
                 ModelsSection(ui)
             }
@@ -229,6 +233,45 @@ class MainActivity : ComponentActivity() {
             Text(
                 live.text.takeLast(3000).ifEmpty { "Tekst pojawi się po pierwszej pauzie w mowie…" },
                 Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+
+    /**
+     * Recordings kept in the app: compressed ones after a note, and WAVs whose
+     * note failed or was cancelled. Each can be made into a note again.
+     */
+    @Composable
+    private fun RecordingsSection(ui: UiState, rec: RecState, busy: Boolean, lastResult: NoteResult?) {
+        var toDelete by remember { mutableStateOf<File?>(null) }
+        // The list lives on disk, so it is re-read when something that changes it happens.
+        val files = remember(ui.recordingsVersion, lastResult, busy, rec.recording, rec.file) {
+            (File(filesDir, "recordings").listFiles() ?: emptyArray())
+                .filter { it.extension in setOf("wav", "ogg", "m4a") && !((rec.recording || rec.finishing) && it == rec.file) }
+                .sortedByDescending { it.name }
+        }
+        if (files.isEmpty()) return
+        Text("Nagrania", style = MaterialTheme.typography.titleMedium)
+        files.forEach { f ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(f.nameWithoutExtension.replace('_', ' '))
+                    Text(
+                        "%s, %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (f.extension == "wav") " — bez notatki" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                TextButton(enabled = !busy && !rec.recording, onClick = { vm.requestLanguage(Source.Existing(f)) }) { Text("Notatka") }
+                TextButton(enabled = !busy, onClick = { toDelete = f }) { Text("Usuń") }
+            }
+        }
+        toDelete?.let { f ->
+            AlertDialog(
+                onDismissRequest = { toDelete = null },
+                title = { Text("Usunąć nagranie?") },
+                text = { Text("${f.name} zostanie trwale usunięte z telefonu. Notatki zostają.") },
+                confirmButton = { TextButton(onClick = { vm.deleteRecording(f); toDelete = null }) { Text("Usuń") } },
+                dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Anuluj") } },
             )
         }
     }
