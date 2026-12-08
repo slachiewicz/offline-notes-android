@@ -5,7 +5,12 @@ plugins {
 
 android {
     namespace = "dev.offlinenotes"
-    compileSdk = 37
+    compileSdk {
+        // Compose 1.13 requires android-37.1 or later.
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "dev.offlinenotes"
