@@ -1,5 +1,8 @@
 # Notatki offline
 
+> **Status: early prototype.** The code has not yet run on a device, and
+> transcription speed and note quality are unmeasured.
+
 Android app that records a meeting (or imports a recording, for example from a
 Plaud device) and writes a meeting note on the phone: summary, decisions and
 action items (who, what, by when). Audio, transcript and note never leave the
@@ -23,6 +26,15 @@ transkrypcję", from a second pass over the whole recording with Whisper turbo.
 If the phone cannot keep up, chunks queue and the text catches up after the
 recording stops; the WAV file is always complete.
 
+## Storage
+
+The recorder writes 16 kHz mono WAV (about 115 MB per hour) so that a recording
+cut short by a dead battery is still readable. Once the note is saved, the WAV is
+compressed to Opus in OGG at 24 kb/s (about 11 MB per hour), or to AAC in M4A on
+a phone without an Opus encoder. With "Usuń nagranie po zrobieniu notatki" the
+audio is deleted and only the note and transcript stay. A run that fails keeps
+the WAV, so it can be tried again.
+
 A Plaud device cannot be a live source: it stores audio on the device and its
 SDK syncs finished files only. Use the phone microphone or a USB-C microphone.
 
@@ -32,11 +44,16 @@ build time and sharing one copy of ggml.
 
 ## Build
 
-Needs the Android SDK with NDK and CMake 3.31.6.
+Needs JDK 17 or later and the Android SDK; the Android Gradle plugin installs
+the NDK and CMake 3.31.6 on first build. The first build also downloads
+llama.cpp and whisper.cpp.
 
 ```bash
 ./gradlew assembleDebug
 ```
+
+Each push to `main` builds a debug APK in GitHub Actions and attaches it to the
+run as an artifact.
 
 ## Import from Plaud
 
@@ -44,6 +61,19 @@ Export the recording as an audio file in the Plaud app and share it to
 "Notatki offline", or use "Importuj nagranie". Plaud's own transcription and
 summaries run in Plaud's cloud; this app only needs the audio file.
 
-## Licences
+## Privacy
 
-Bielik: Apache 2.0. Gemma: Gemma Terms of Use. Whisper: MIT.
+The app has the INTERNET permission only to download models from Hugging Face.
+Recordings, transcripts and notes stay in the app's private storage and leave
+the phone only when you share a note yourself.
+
+## Licence
+
+The app is licensed under the [Apache License 2.0](LICENSE).
+
+The models are downloaded at first use and are not part of this repository. They
+come under their own terms: Bielik (SpeakLeash) under Apache 2.0, Gemma under the
+Gemma Terms of Use, and Whisper (OpenAI) under MIT. whisper.cpp and llama.cpp are
+MIT-licensed.
+
+Thanks to [SpeakLeash](https://speakleash.org) for the open Polish Bielik model.
