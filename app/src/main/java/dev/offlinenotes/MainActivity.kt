@@ -154,6 +154,16 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(send, "Udostępnij notatkę"))
     }
 
+    /** Shares the diagnostic report as text, e.g. to e-mail or a messenger. */
+    private fun shareReport() {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Notatki offline: raport diagnostyczny")
+            putExtra(Intent.EXTRA_TEXT, CrashReport.build(this@MainActivity))
+        }
+        startActivity(Intent.createChooser(send, "Wyślij raport"))
+    }
+
     private fun copy(r: NoteResult) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note))
         // Android 13+ shows its own confirmation.
@@ -167,6 +177,7 @@ class MainActivity : ComponentActivity() {
         val live by LiveTranscriber.state.collectAsState()
         val run by NoteRunner.state.collectAsState()
         var showSettings by remember { mutableStateOf(false) }
+        var crashed by remember { mutableStateOf(CrashReport.pending(this)) }
 
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
         // The language comes from the service: the view model may be a new one if the
@@ -194,6 +205,10 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Header(onSettings = { showSettings = true })
+                if (crashed) CrashBanner(
+                    onShare = { shareReport() },
+                    onDismiss = { CrashReport.dismiss(this@MainActivity); crashed = false },
+                )
 
                 val stage = when {
                     rec.recording -> Stage.Recording
@@ -428,6 +443,27 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun CrashBanner(onShare: () -> Unit, onDismiss: () -> Unit) {
+        Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Text("Aplikacja ostatnio się zamknęła z błędem", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Wyślij raport: jest w nim model telefonu, przyczyna zamknięcia i log aplikacji. Nie ma w nim nagrań ani notatek.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = onDismiss) { Text("Ukryj") }
+                    Button(onClick = onShare) {
+                        Icon(AppIcons.Share, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Wyślij raport")
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun ErrorBanner(text: String) {
         Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer, shape = MaterialTheme.shapes.medium) {
             Text(text, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium)
@@ -556,6 +592,9 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 ModelsList(ui)
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                TextButton(onClick = { shareReport() }) { Text("Wyślij raport diagnostyczny") }
             }
         }
     }

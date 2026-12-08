@@ -1,6 +1,7 @@
 package dev.offlinenotes
 
 import android.content.Context
+import android.util.Log
 import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,10 @@ object NoteRunner {
                 _state.update { it.copy(result = note.copy(warnings = note.warnings + warnings)) }
             } catch (e: CancellationException) {
                 _state.update { it.copy(error = "Przerwano") }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not Exception: a missing native library (UnsatisfiedLinkError) or
+                // OutOfMemoryError should end this note with a message, not kill the app.
+                Log.e(TAG, "note failed", e)
                 _state.update { it.copy(error = e.message ?: e.toString()) }
             } finally {
                 _state.update { it.copy(busy = false, progress = null, stepLabel = "") }
@@ -84,8 +88,19 @@ object NoteRunner {
         val lang = req.lang
         // Steps come from the pipeline's thread; ensureActive turns a cancel into an
         // exception there, between native calls.
+        // The step names go to the log, so a crash report shows where the pipeline died.
+        var lastStep: String? = null
         val onStep: (Step) -> Unit = { step ->
             ensureActive()
+            val name = when (step) {
+                is Step.Decoding -> "decoding"
+                is Step.Transcribing -> "transcribing"
+                is Step.Writing -> "writing ${step.part}/${step.parts}"
+            }
+            if (name != lastStep) {
+                lastStep = name
+                Log.i(TAG, "step: $name")
+            }
             _state.update {
                 when (step) {
                     is Step.Decoding -> it.copy(stepLabel = "Dekoduję audio", progress = step.fraction)
@@ -101,6 +116,10 @@ object NoteRunner {
                 }
             }
         }
+        Log.i(
+            TAG, "note start: lang=$lang whisper=${req.whisper?.fileName} live=${req.live != null} " +
+                "audio=${req.audio} llm=${lang.llm.fileName}",
+        )
         val pipeline = NotePipeline(ctx)
         if (req.whisper == null && req.live != null) {
             pipeline.fromTranscript(req.live.plain, req.live.timestamped, lang, onStep)
