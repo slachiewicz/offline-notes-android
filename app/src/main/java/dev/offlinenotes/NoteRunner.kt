@@ -6,7 +6,6 @@ import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CancellationException
 
 /** One note to make: either audio to transcribe, or a transcript made live. */
@@ -34,6 +34,8 @@ data class RunState(
     val liveText: String = "",
     val result: NoteResult? = null,
     val error: String? = null,
+    /** Recording being compressed in the background after its note, or null. */
+    val compressing: File? = null,
 )
 
 /**
@@ -47,21 +49,33 @@ object NoteRunner {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state
     private var job: Job? = null
+    // A note job and the compression after the previous note may overlap; the
+    // service stays in the foreground until both are done.
+    private val active = AtomicInteger(0)
+
+    private fun hold(ctx: Context) {
+        if (active.getAndIncrement() == 0) ProcessingService.start(ctx)
+    }
+
+    private fun release(ctx: Context) {
+        if (active.decrementAndGet() == 0) ProcessingService.stop(ctx)
+    }
 
     /** Returns false if a job is already running. */
     @Synchronized
     fun start(ctx: Context, req: NoteRequest): Boolean {
         if (_state.value.busy) return false
         val app = ctx.applicationContext
-        _state.value = RunState(busy = true, stepLabel = "Przygotowuję", progress = null)
+        _state.value = RunState(busy = true, stepLabel = "Przygotowuję", progress = null, compressing = _state.value.compressing)
         Native.resetCancel()
-        ProcessingService.start(app)
+        hold(app)
         job = scope.launch {
             try {
                 val note = make(app, req)
-                // The note is saved; a cancel from here on must not report the run as cancelled.
-                val warnings = withContext(NonCancellable) { storeRecording(req) }
-                _state.update { it.copy(result = note.copy(warnings = note.warnings + warnings)) }
+                // The note is shown at once; the recording is compressed after it, in the
+                // background, so the user does not wait for that.
+                _state.update { it.copy(result = note) }
+                storeRecording(app, req, note)
             } catch (e: CancellationException) {
                 _state.update { it.copy(error = "Przerwano") }
             } catch (e: Throwable) {
@@ -71,7 +85,7 @@ object NoteRunner {
                 _state.update { it.copy(error = e.message ?: e.toString()) }
             } finally {
                 _state.update { it.copy(busy = false, progress = null, stepLabel = "") }
-                ProcessingService.stop(app)
+                release(app)
             }
         }
         return true
@@ -82,7 +96,7 @@ object NoteRunner {
         job?.cancel()   // stops decoding and the stages between native calls
     }
 
-    fun clear() = _state.update { if (it.busy) it else RunState() }
+    fun clear() = _state.update { if (it.busy) it else RunState(compressing = it.compressing) }
 
     private suspend fun make(ctx: Context, req: NoteRequest): NoteResult = withContext(Dispatchers.Default) {
         val lang = req.lang
@@ -129,26 +143,35 @@ object NoteRunner {
     }
 
     /**
-     * After the note is saved: compress the WAV to Opus, or delete it. A failed
-     * run never gets here, so its WAV stays for a retry from the recordings list.
+     * After the note is saved: delete the WAV, or compress it to Opus in its own
+     * job, which a cancel of the note does not stop. A failed run never gets here,
+     * so its WAV stays for a retry from the recordings list.
      */
-    private fun storeRecording(req: NoteRequest): List<String> {
-        val wav = req.recording ?: return emptyList()
-        if (!wav.exists() || wav.extension != "wav") {
-            if (req.deleteRecording) wav.delete()
-            return emptyList()
-        }
+    private fun storeRecording(ctx: Context, req: NoteRequest, note: NoteResult) {
+        val wav = req.recording ?: return
         if (req.deleteRecording) {
             wav.delete()
-            return emptyList()
+            return
         }
-        _state.update { it.copy(stepLabel = "Kompresuję nagranie", progress = null) }
-        return try {
-            AudioCompressor.compress(wav)
-            wav.delete()
-            emptyList()
-        } catch (e: Exception) {
-            listOf("Nie udało się skompresować nagrania (${e.message}); zostaje plik WAV ${wav.name}")
+        if (!wav.exists() || wav.extension != "wav") return
+        hold(ctx)
+        _state.update { it.copy(compressing = wav) }
+        scope.launch { // the object's scope, not the note job: cancelling the note does not stop this
+            val warning = try {
+                AudioCompressor.compress(wav)
+                wav.delete()
+                null
+            } catch (e: Exception) {
+                Log.w(TAG, "compression failed", e)
+                "Nie udało się skompresować nagrania (${e.message}); zostaje plik WAV ${wav.name}"
+            }
+            _state.update { s ->
+                s.copy(
+                    compressing = null,
+                    result = s.result?.let { r -> if (warning != null && r.file == note.file) r.copy(warnings = r.warnings + warning) else r },
+                )
+            }
+            release(ctx)
         }
     }
 }

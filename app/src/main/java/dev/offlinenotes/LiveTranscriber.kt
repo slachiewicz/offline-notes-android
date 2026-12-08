@@ -3,7 +3,11 @@ package dev.offlinenotes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -12,6 +16,8 @@ data class LiveState(
     val text: String = "",      // timestamped lines, as shown on screen
     val queued: Int = 0,        // chunks waiting for Whisper; grows if the phone cannot keep up
     val error: String? = null,
+    /** Tentative text of the sentence still being spoken; replaced when its chunk is final. */
+    val partial: String = "",
 )
 
 /** Transcript finished by [LiveTranscriber.finish]. */
@@ -19,8 +25,9 @@ data class LiveTranscript(val plain: String, val timestamped: String)
 
 /**
  * Cuts the microphone stream into chunks at pauses in speech and transcribes
- * each one while the meeting goes on. Whisper is not a streaming model, so text
- * arrives a sentence or two at a time, a few seconds after it was spoken.
+ * each one while the meeting goes on. Whisper is not a streaming model, so
+ * between cuts the audio of the current chunk so far is transcribed again every
+ * [PARTIAL_EVERY_FRAMES] as tentative text, which the final pass replaces.
  *
  * [feed] is called from the recording thread; transcription runs on its own
  * thread so a slow chunk never drops audio (the WAV file is written regardless).
@@ -32,9 +39,11 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         val state: StateFlow<LiveState> = _state
 
         private const val FRAME = SAMPLE_RATE / 10   // 100 ms
-        private const val MIN_CHUNK = 5 * SAMPLE_RATE  // cut at the first pause after 5 s
-        private const val MAX_CHUNK = 20 * SAMPLE_RATE // ... or unconditionally at 20 s
-        private const val PAUSE_FRAMES = 5           // 500 ms of quiet counts as a pause
+        private const val MIN_CHUNK = 3 * SAMPLE_RATE  // cut at the first pause after 3 s
+        private const val MAX_CHUNK = 12 * SAMPLE_RATE // ... or unconditionally at 12 s
+        private const val PAUSE_FRAMES = 4           // 400 ms of quiet counts as a pause
+        private const val PARTIAL_EVERY_FRAMES = 12  // tentative text every 1.2 s of speech
+        private const val MIN_PARTIAL = SAMPLE_RATE  // ... once there is at least 1 s
         private const val MIN_SPEECH_FRAMES = 5      // skip chunks with less speech than this
     }
 
@@ -42,6 +51,9 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
     private val poison = Chunk(FloatArray(0), -1)
 
     private val queue = LinkedBlockingQueue<Chunk>()
+    // The latest snapshot of the chunk being spoken; older ones are skipped.
+    private val partial = AtomicReference<Chunk?>(null)
+    private var framesSincePartial = 0
     private val plain = StringBuilder()
     private val stamped = StringBuilder()
 
@@ -74,22 +86,36 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         }
         try {
             while (true) {
-                val c = queue.take()
+                // Final chunks first; with none waiting, refresh the tentative text.
+                val c = queue.poll(150, TimeUnit.MILLISECONDS)
                 if (c === poison) break
                 if (handle == 0L) continue
-                val prompt = plain.takeLast(200).toString().toByteArray()
-                val out = try {
-                    Native.whisperChunk(handle, c.samples, lang.whisperCode, threads, prompt, c.offsetSec, 1)
-                        .toString(Charsets.UTF_8)
-                } catch (e: Exception) {
-                    _state.update { it.copy(error = e.message) }
-                    ""
+                if (c == null) {
+                    val p = partial.getAndSet(null) ?: continue
+                    val text = decode(handle, p).lineSequence().joinToString(" ") { it.substringAfter("] ").trim() }.trim()
+                    // A final chunk cut meanwhile makes this text stale; it would flash back.
+                    if (queue.isEmpty()) _state.update { it.copy(partial = text) }
+                    continue
                 }
+                val out = decode(handle, c)
                 NotePipeline.appendLines(out, plain, stamped)
-                _state.update { it.copy(text = stamped.toString(), queued = queue.size) }
+                _state.update { it.copy(text = stamped.toString(), queued = queue.size, partial = "") }
             }
         } finally {
             if (handle != 0L) Native.whisperClose(handle)
+        }
+    }
+
+    private fun decode(handle: Long, c: Chunk): String {
+        val t0 = SystemClock.elapsedRealtime()
+        return try {
+            Native.whisperChunk(handle, c.samples, lang.whisperCode, threads, plain.takeLast(200).toString().toByteArray(), c.offsetSec, 1)
+                .toString(Charsets.UTF_8)
+        } catch (e: Exception) {
+            _state.update { it.copy(error = e.message) }
+            ""
+        } finally {
+            Log.d(TAG, "live: %.1f s of audio in %d ms".format(c.samples.size / SAMPLE_RATE.toFloat(), SystemClock.elapsedRealtime() - t0))
         }
     }
 
@@ -116,7 +142,12 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         } else {
             quietFrames++
         }
-        if ((bufLen >= MIN_CHUNK && quietFrames >= PAUSE_FRAMES) || bufLen >= MAX_CHUNK) cut()
+        if ((bufLen >= MIN_CHUNK && quietFrames >= PAUSE_FRAMES) || bufLen >= MAX_CHUNK) {
+            cut()
+        } else if (speech && ++framesSincePartial >= PARTIAL_EVERY_FRAMES && bufLen >= MIN_PARTIAL && speechFrames >= MIN_SPEECH_FRAMES) {
+            framesSincePartial = 0
+            partial.set(Chunk(buf.copyOf(bufLen), bufStart / SAMPLE_RATE))
+        }
     }
 
     private fun cut() {
@@ -125,6 +156,8 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
             queue.put(Chunk(buf.copyOf(bufLen), bufStart / SAMPLE_RATE))
             _state.update { it.copy(queued = queue.size) }
         }
+        partial.set(null)
+        framesSincePartial = 0
         bufStart += bufLen
         bufLen = 0
         speechFrames = 0
@@ -136,7 +169,7 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         if (bufLen > 0) cut()
         queue.put(poison)
         worker.join()
-        _state.update { it.copy(active = false, queued = 0) }
+        _state.update { it.copy(active = false, queued = 0, partial = "") }
         return LiveTranscript(plain.toString().trim(), stamped.toString().trim())
     }
 }

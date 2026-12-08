@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
                 run.error?.let { ErrorBanner(it) }
                 run.result?.let { ResultCard(it) }
 
-                RecordingsSection(ui, rec, run.busy, run.result)
+                RecordingsSection(ui, rec, run.busy, run.result, run.compressing)
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -336,17 +336,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         Panel {
-            Pill(
-                null, "●  Nagrywam · ${rec.lang?.name ?: ""}",
-                RecordRed.copy(alpha = 0.16f), RecordRed,
-            )
-            Text(
-                "%02d:%02d".format(rec.seconds / 60, rec.seconds % 60),
-                style = MaterialTheme.typography.displayMedium,
-                fontFamily = FontFamily.Monospace,
-            )
+            // Compact header: the transcript, not the clock, gets the room.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Pill(null, "●  Nagrywam · ${rec.lang?.name ?: ""}", RecordRed.copy(alpha = 0.16f), RecordRed)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "%02d:%02d".format(rec.seconds / 60, rec.seconds % 60),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
             LevelBars(levels, MaterialTheme.colorScheme.tertiary)
-            if (live.active || live.text.isNotEmpty()) LiveText(live)
+            if (live.active || live.text.isNotEmpty()) LiveText(live, tall = true)
             Button(
                 onClick = { RecordingService.stop(this@MainActivity) },
                 colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
@@ -361,7 +362,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun LevelBars(levels: List<Float>, color: Color) {
-        Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(36.dp)) {
             val step = size.width / levels.size
             val w = step * 0.55f
             levels.forEachIndexed { i, l ->
@@ -420,8 +421,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The live transcript as the meeting goes on: final sentences, the newest one
+     * strongest, then the tentative text of what is being said now. It scrolls
+     * itself to the end as text arrives.
+     */
     @Composable
-    private fun LiveText(live: LiveState) {
+    private fun LiveText(live: LiveState, tall: Boolean = false) {
         live.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (live.queued > 1) {
             Text(
@@ -429,15 +435,36 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
+        // Timestamps help when reviewing, not while listening.
+        val lines = remember(live.text) {
+            live.text.lines().map { it.substringAfter("] ").trim() }.filter { it.isNotEmpty() }.takeLast(40)
+        }
+        val scroll = rememberScrollState()
+        LaunchedEffect(lines.size, live.partial) { scroll.animateScrollTo(scroll.maxValue) }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().height(if (tall) 300.dp else 180.dp),
+        ) {
+            Column(Modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Na żywo", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    // Timestamps help when reviewing, not while listening: show the last words only.
-                    live.text.takeLast(600).lines().joinToString(" ") { it.substringAfter("] ") }.trim()
-                        .ifEmpty { "Tekst pojawi się po pierwszej pauzie w mowie…" },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (lines.isEmpty() && live.partial.isEmpty()) {
+                    Text("Słucham… tekst pojawi się po pierwszych słowach.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                lines.forEachIndexed { i, line ->
+                    val newest = i == lines.lastIndex && live.partial.isEmpty()
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (newest) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (live.partial.isNotEmpty()) {
+                    Text(
+                        live.partial + " ▍",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
             }
         }
     }
@@ -644,10 +671,10 @@ class MainActivity : ComponentActivity() {
      * note failed or was cancelled. Each can be made into a note again.
      */
     @Composable
-    private fun RecordingsSection(ui: UiState, rec: RecState, busy: Boolean, lastResult: NoteResult?) {
+    private fun RecordingsSection(ui: UiState, rec: RecState, busy: Boolean, lastResult: NoteResult?, compressing: File?) {
         var toDelete by remember { mutableStateOf<File?>(null) }
         // The list lives on disk, so it is re-read when something that changes it happens.
-        val files = remember(ui.recordingsVersion, lastResult, busy, rec.recording, rec.file) {
+        val files = remember(ui.recordingsVersion, lastResult, busy, rec.recording, rec.file, compressing) {
             (File(filesDir, "recordings").listFiles() ?: emptyArray())
                 .filter { it.extension in setOf("wav", "ogg", "m4a") && !((rec.recording || rec.finishing) && it == rec.file) }
                 .sortedByDescending { it.name }
@@ -656,7 +683,8 @@ class MainActivity : ComponentActivity() {
         Column {
             Text("Nagrania", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
             files.forEach { f ->
-                val noNote = f.extension == "wav"
+                val packing = f == compressing
+                val noNote = f.extension == "wav" && !packing
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiaryContainer),
@@ -666,15 +694,16 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f)) {
                         Text(prettyName(f), style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "%s · %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (noNote) " · bez notatki" else ""),
+                            if (packing) "Kompresuję w tle…"
+                            else "%s · %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (noNote) " · bez notatki" else ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (noNote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(enabled = !busy && !rec.recording, onClick = { vm.requestLanguage(Source.Existing(f)) }) {
+                    IconButton(enabled = !busy && !rec.recording && !packing, onClick = { vm.requestLanguage(Source.Existing(f)) }) {
                         Icon(AppIcons.Notes, "Zrób notatkę")
                     }
-                    IconButton(enabled = !busy, onClick = { toDelete = f }) { Icon(AppIcons.Delete, "Usuń") }
+                    IconButton(enabled = !busy && !packing, onClick = { toDelete = f }) { Icon(AppIcons.Delete, "Usuń") }
                 }
             }
         }
