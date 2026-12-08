@@ -38,11 +38,14 @@ enum class Language(
             """.trimIndent()
         }
 
+    // The text is inserted after trimIndent(): its lines start at column 0, so
+    // interpolating it first would leave nothing to trim and the layout below
+    // would reach the model indented like a code block.
     fun notePrompt(transcript: String): String = when (this) {
         PL -> """
             Transkrypcja spotkania:
             ---
-            $transcript
+            %TEXT%
             ---
             Napisz notatkę w dokładnie tym układzie:
 
@@ -59,7 +62,7 @@ enum class Language(
         EN -> """
             Meeting transcript:
             ---
-            $transcript
+            %TEXT%
             ---
             Write the note in exactly this layout:
 
@@ -73,7 +76,7 @@ enum class Language(
             | Who | What | Due |
             |---|---|---|
         """.trimIndent()
-    }
+    }.replace("%TEXT%", transcript.trim())
 
     /** Merges notes written for consecutive parts of a long meeting into one. */
     fun mergePrompt(partNotes: List<String>): String {
@@ -84,7 +87,7 @@ enum class Language(
             PL -> """
                 Poniżej są notatki z kolejnych części jednego długiego spotkania.
                 ---
-                $joined
+                %TEXT%
                 ---
                 Połącz je w jedną notatkę w tym samym układzie (Streszczenie, Ustalenia, Zadania).
                 Usuń powtórzenia. Nie dodawaj niczego, czego nie ma w notatkach częściowych.
@@ -92,11 +95,11 @@ enum class Language(
             EN -> """
                 Below are notes from consecutive parts of one long meeting.
                 ---
-                $joined
+                %TEXT%
                 ---
                 Merge them into one note with the same layout (Summary, Decisions, Action items).
                 Remove duplicates. Do not add anything that is not in the partial notes.
             """.trimIndent()
-        }
+        }.replace("%TEXT%", joined)
     }
 }

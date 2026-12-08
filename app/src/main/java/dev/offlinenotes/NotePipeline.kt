@@ -52,17 +52,12 @@ class NotePipeline(private val ctx: Context) {
 
         // 2. Note, part by part if needed.
         var budget = 14_000 // characters per part; shrinks if the model says the prompt is too long
-        var note: String
+        var notes = emptyList<String>()
         while (true) {
             val parts = splitText(plain, budget)
             try {
-                val partNotes = parts.mapIndexed { i, part ->
+                notes = parts.mapIndexed { i, part ->
                     generate(lang, lang.notePrompt(part)) { onStep(Step.Writing(i + 1, parts.size, it)) }
-                }
-                note = if (partNotes.size == 1) {
-                    partNotes[0]
-                } else {
-                    generate(lang, lang.mergePrompt(partNotes)) { onStep(Step.Writing(parts.size, parts.size, it)) }
                 }
                 break
             } catch (e: IllegalArgumentException) {
@@ -70,6 +65,22 @@ class NotePipeline(private val ctx: Context) {
                 budget = budget * 2 / 3
             }
         }
+        // Merge a few part notes at a time: the notes of a long meeting do not fit
+        // one prompt together. Two notes always fit (each is at most 1024 tokens).
+        val total = notes.size
+        while (notes.size > 1) {
+            val groups = mutableListOf<MutableList<String>>()
+            for (n in notes) {
+                val g = groups.lastOrNull()
+                if (g != null && (g.size < 2 || g.sumOf { it.length } + n.length <= MERGE_CHARS)) g.add(n)
+                else groups.add(mutableListOf(n))
+            }
+            notes = groups.map { g ->
+                if (g.size == 1) g[0]
+                else generate(lang, lang.mergePrompt(g)) { onStep(Step.Writing(total, total, it)) }
+            }
+        }
+        val note = notes[0]
 
         val warnings = unsupportedNames(note, plain, lang)
         return NoteResult(note.trim(), timestamped, warnings, save(note, timestamped, warnings, lang))
@@ -92,7 +103,7 @@ class NotePipeline(private val ctx: Context) {
 
     private fun save(note: String, transcript: String, warnings: List<String>, lang: Language): File {
         val dir = File(ctx.filesDir, "notes").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.ROOT).format(Date())
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT).format(Date())
         val f = File(dir, "$stamp.md")
         val heading = if (lang == Language.PL) "Transkrypcja" else "Transcript"
         f.writeText(buildString {
@@ -104,6 +115,8 @@ class NotePipeline(private val ctx: Context) {
     }
 
     companion object {
+        private const val MERGE_CHARS = 9_000 // part notes merged in one prompt
+
         /** Splits on line boundaries into parts of at most [max] characters. */
         fun splitText(text: String, max: Int): List<String> {
             if (text.length <= max) return listOf(text)
@@ -133,8 +146,9 @@ class NotePipeline(private val ctx: Context) {
         fun unsupportedNames(note: String, transcript: String, lang: Language): List<String> {
             val t = transcript.lowercase()
             val section = note.substringAfter(if (lang == Language.PL) "## Zadania" else "## Action items", "")
-            val rows = section.lineSequence().filter { it.trimStart().startsWith("|") && !it.contains("---") }.drop(1)
-            val bad = rows.mapNotNull { it.split('|').getOrNull(1)?.trim() }
+            // The header row needs no special case: "Kto" and "Who" are placeholders.
+            val rows = section.lineSequence().filter { it.trimStart().startsWith("|") && !it.contains("---") }
+            val bad = rows.mapNotNull { it.trimStart().split('|').getOrNull(1)?.trim() }
                 .flatMap { cell -> Regex("\\p{Lu}\\p{Ll}+").findAll(cell).map { it.value } }
                 .filter { it.lowercase() !in placeholders && it.lowercase().take(4) !in t }
                 .distinct()

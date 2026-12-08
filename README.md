@@ -15,11 +15,24 @@ The user picks the meeting language before each recording or import:
 | Polski | Whisper large-v3-turbo (or small) | Bielik 1.5B v3 Instruct, Q5_K_M (1.14 GB) |
 | English | Whisper large-v3-turbo (or small) | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
+Whisper runs with the chosen language forced, not detected. The Whisper files
+are large-v3-turbo Q5_0 (0.57 GB) and small Q5_1 (0.19 GB). A run needs only the
+models for its language and mode; the app names the missing ones.
+
+The note has three parts: a summary, the decisions, and a table of action items
+(who, what, by when). The model is told not to invent people, and the app
+checks the "who" column: a name that does not occur in the transcript is
+flagged above the note. A transcript too long for the model's context is split
+into parts, each part gets its own note, and the part notes are merged.
+
+Making the note runs in the open app, which keeps the screen on while it works;
+it is not a background job. Leave the app open until the note appears.
+
 ## Live transcription
 
 With live mode on (the default), the recording is cut at pauses in speech
 (chunks of 5 to 20 seconds) and each chunk goes to Whisper small while the
-meeting continues; text appears a few seconds after it is spoken. Near-silent
+meeting continues; text appears after the pause that ends its chunk. Near-silent
 chunks are skipped, because Whisper invents text for silence. When the meeting
 ends, the note is written from the live transcript, or, with "popraw
 transkrypcję", from a second pass over the whole recording with Whisper turbo.
@@ -32,8 +45,12 @@ The recorder writes 16 kHz mono WAV (about 115 MB per hour) so that a recording
 cut short by a dead battery is still readable. Once the note is saved, the WAV is
 compressed to Opus in OGG at 24 kb/s (about 11 MB per hour), or to AAC in M4A on
 a phone without an Opus encoder. With "Usuń nagranie po zrobieniu notatki" the
-audio is deleted and only the note and transcript stay. A run that fails keeps
-the WAV, so it can be tried again.
+audio is deleted and only the note and transcript stay. A run that fails or is
+cancelled keeps the WAV in the app's private storage; the app has no screen yet
+to list such recordings or run them again.
+
+An imported file is read where it is; the app does not copy, compress or delete
+it.
 
 A Plaud device cannot be a live source: it stores audio on the device and its
 SDK syncs finished files only. Use the phone microphone or a USB-C microphone.
@@ -44,6 +61,8 @@ build time and sharing one copy of ggml.
 
 ## Build
 
+The app runs on Android 10 or later (API 29), on arm64 phones only.
+
 Needs JDK 17 or later and the Android SDK; the Android Gradle plugin installs
 the NDK and CMake 3.31.6 on first build. The first build also downloads
 llama.cpp and whisper.cpp.
@@ -52,8 +71,8 @@ llama.cpp and whisper.cpp.
 ./gradlew assembleDebug
 ```
 
-Each push to `main` builds a debug APK in GitHub Actions and attaches it to the
-run as an artifact.
+Each push to `main` and each pull request builds a debug APK in GitHub Actions
+and attaches it to the run as an artifact.
 
 ## Import from Plaud
 
@@ -61,9 +80,17 @@ Export the recording as an audio file in the Plaud app and share it to
 "Notatki offline", or use "Importuj nagranie". Plaud's own transcription and
 summaries run in Plaud's cloud; this app only needs the audio file.
 
+Any audio file Android can decode works (MP3, M4A, OGG, WAV); it is converted
+to 16 kHz mono for Whisper. Sharing works for files the sending app marks as
+audio; pick any other file with "Importuj nagranie". The whole decoded recording
+is held in memory (about 230 MB per hour, and briefly twice that), so a long
+file may not fit.
+
 ## Privacy
 
 The app has the INTERNET permission only to download models from Hugging Face.
+Each model file is pinned to a commit and checked against its SHA-256 before
+use.
 Recordings, transcripts and notes stay in the app's private storage and leave
 the phone only when you share a note yourself.
 

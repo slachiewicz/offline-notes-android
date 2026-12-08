@@ -31,6 +31,7 @@ data class RecState(
     val file: File? = null,
     val finishing: Boolean = false,     // stopped, live transcription still catching up
     val live: LiveTranscript? = null,   // set when live mode was on
+    val lang: Language? = null,         // kept here so it outlives the activity and its view model
 )
 
 /**
@@ -50,11 +51,20 @@ class RecordingService : Service() {
         val state: StateFlow<RecState> = _state
 
         /** [liveModel] non-null turns on live transcription with that Whisper model. */
-        fun start(ctx: Context, lang: Language, liveModel: File?) = ctx.startForegroundService(
-            Intent(ctx, RecordingService::class.java).setAction(ACTION_START)
-                .putExtra(EXTRA_LANG, lang.name)
-                .putExtra(EXTRA_LIVE_MODEL, liveModel?.path),
-        )
+        fun start(ctx: Context, lang: Language, liveModel: File?) {
+            _state.value = RecState() // forget the previous recording's file and transcript
+            ctx.startForegroundService(
+                Intent(ctx, RecordingService::class.java).setAction(ACTION_START)
+                    .putExtra(EXTRA_LANG, lang.name)
+                    .putExtra(EXTRA_LIVE_MODEL, liveModel?.path),
+            )
+        }
+
+        /** Called by the UI once it has taken over a finished recording, so it is handled once. */
+        fun consume() {
+            _state.value = RecState()
+        }
+
         fun stop(ctx: Context) = ctx.startService(Intent(ctx, RecordingService::class.java).setAction(ACTION_STOP))
     }
 
@@ -102,7 +112,7 @@ class RecordingService : Service() {
         val live = liveModel?.let { LiveTranscriber(it, lang) }
 
         running = true
-        _state.value = RecState(recording = true, file = file)
+        _state.value = RecState(recording = true, file = file, lang = lang)
         worker = thread(name = "recorder") {
             val buf = ShortArray(SAMPLE_RATE / 10)
             var samples = 0L
@@ -110,23 +120,24 @@ class RecordingService : Service() {
                 rec.startRecording()
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
-                    if (n <= 0) continue
+                    if (n < 0) break // the microphone is gone; keep what was recorded
+                    if (n == 0) continue
                     wav.write(buf, n)
                     live?.feed(buf, n)
                     samples += n
                     var peak = 0
                     for (i in 0 until n) peak = maxOf(peak, abs(buf[i].toInt()))
-                    _state.value = RecState(true, (samples / SAMPLE_RATE).toInt(), peak / 32768f, file)
+                    _state.value = RecState(true, (samples / SAMPLE_RATE).toInt(), peak / 32768f, file, lang = lang)
                 }
                 rec.stop()
                 rec.release()
             }
             val seconds = (samples / SAMPLE_RATE).toInt()
-            _state.value = RecState(recording = false, seconds = seconds, file = file, finishing = live != null)
+            _state.value = RecState(recording = false, seconds = seconds, file = file, finishing = live != null, lang = lang)
             // Draining the live queue can take a while if the phone fell behind; it
             // happens here, off the main thread, and the service stops afterwards.
             val transcript = live?.finish()
-            _state.value = RecState(recording = false, seconds = seconds, file = file, live = transcript)
+            _state.value = RecState(recording = false, seconds = seconds, file = file, live = transcript, lang = lang)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

@@ -278,6 +278,7 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
     // Format with the chat template stored in the GGUF file (ChatML for Bielik,
     // Gemma's own for Gemma), so the same code serves both models.
     const char *tmpl = llama_model_chat_template(model, nullptr);
+    if (!tmpl) tmpl = "chatml";
     llama_chat_message msgs[2] = {{"system", system.c_str()}, {"user", user.c_str()}};
     std::vector<char> buf(2 * (system.size() + user.size()) + 1024);
     int32_t len = llama_chat_apply_template(tmpl, msgs, 2, true, buf.data(), (int32_t) buf.size());
@@ -312,6 +313,9 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
     cparams.n_batch = 512;
     cparams.n_threads = threads;
     cparams.n_threads_batch = threads;
+    // Without this a cancel is only seen between batches of 512 prompt tokens.
+    cparams.abort_callback = [](void *) { return g_cancel.load(); };
+    cparams.abort_callback_data = nullptr;
     llama_context *ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
         llama_model_free(model);
@@ -373,7 +377,7 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         }
 
         fill(&tok, 1, n_pos);
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) error = "decode failed";
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) error = g_cancel ? "cancelled" : "decode failed";
         n_pos += 1;
     }
     out += pending;

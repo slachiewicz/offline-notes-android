@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -43,7 +44,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<UiState> = _ui
     private var job: Job? = null
 
-    fun requestLanguage(src: Source) = _ui.update { it.copy(askLanguageFor = src, error = null) }
+    fun requestLanguage(src: Source) = _ui.update {
+        // One run at a time: a file shared into the app mid-recording or mid-note would
+        // start a second pipeline that fights the first for the UI state and the cancel flag.
+        if (it.busy || it.recordingLang != null) it.copy(error = "Poczekaj na koniec nagrania i notatki, potem spróbuj ponownie")
+        else it.copy(askLanguageFor = src, error = null)
+    }
     fun dismissLanguage() = _ui.update { it.copy(askLanguageFor = null) }
     fun setFastWhisper(v: Boolean) = _ui.update { it.copy(fastWhisper = v) }
     fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
@@ -88,14 +94,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun recordingFinished(wav: File, live: LiveTranscript?) {
-        val lang = _ui.value.recordingLang ?: return
+    fun recordingFinished(wav: File, lang: Language, live: LiveTranscript?) {
         _ui.update { it.copy(recordingLang = null) }
         val model = fileModel(Source.NewRecording)
         if (live != null && model == null) {
             process(null, lang, null, live, recording = wav)
         } else {
-            process(Uri.fromFile(wav), lang, model ?: Models.whisperTurbo, recording = wav)
+            // No model chosen and no live text: the options were reset with a new view
+            // model while a recording without live mode ran. Use a model that is here.
+            val whisper = model ?: listOf(Models.whisperTurbo, Models.whisperSmall).firstOrNull { it.isReady(ctx) }
+                ?: Models.whisperTurbo
+            process(Uri.fromFile(wav), lang, whisper, recording = wav)
         }
     }
 
@@ -132,7 +141,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         pipeline.fromTranscript(live.plain, live.timestamped, lang, onStep)
                     } else {
                         _ui.update { it.copy(stepLabel = "Dekoduję audio") }
-                        val samples = AudioDecoder.decode(ctx, uri!!) { f -> _ui.update { it.copy(progress = f) } }
+                        // Cancel is only seen here and inside the native calls; without this
+                        // check a cancel during decoding would be lost and Whisper would start.
+                        val samples = AudioDecoder.decode(ctx, uri!!) { f ->
+                            ensureActive()
+                            _ui.update { it.copy(progress = f) }
+                        }
                         pipeline.run(samples, lang, whisper!!, onStep)
                     }
                     note.copy(warnings = note.warnings + storeRecording(recording))

@@ -2,6 +2,7 @@ package dev.offlinenotes
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,6 +77,32 @@ object Models {
             part.delete(); have = 0
         }
 
+        // A complete .part is left behind when the app dies during the hash check;
+        // asking for bytes past its end would only return HTTP 416.
+        if (have < m.sizeBytes) fetch(m, part, have, onProgress)
+        check(part.length() == m.sizeBytes) { "Pobieranie ${m.fileName} przerwane, spróbuj ponownie" }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        part.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                ensureActive()
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        if (hex != m.sha256) {
+            part.delete()
+            error("Niezgodna suma SHA-256 dla ${m.fileName}; plik usunięty, spróbuj ponownie")
+        }
+        check(part.renameTo(target)) { "Nie udało się zapisać ${target.name}" }
+        onProgress(1f)
+    }
+
+    private suspend fun fetch(m: ModelFile, part: File, resumeFrom: Long, onProgress: (Float) -> Unit) = coroutineScope {
+        var have = resumeFrom
         var url = URL(m.url)
         var conn: HttpURLConnection
         // Hugging Face redirects to a CDN; follow manually so the Range header survives.
@@ -99,40 +126,26 @@ object Models {
             break
         }
 
-        conn.inputStream.use { input ->
-            java.io.FileOutputStream(part, have > 0).use { out ->
-                val buf = ByteArray(1 shl 16)
-                var done = have
-                var lastReport = 0L
-                while (true) {
-                    ensureActive()
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    done += n
-                    if (done - lastReport > 4_000_000) {
-                        onProgress(done.toFloat() / m.sizeBytes); lastReport = done
+        try {
+            conn.inputStream.use { input ->
+                java.io.FileOutputStream(part, have > 0).use { out ->
+                    val buf = ByteArray(1 shl 16)
+                    var done = have
+                    var lastReport = 0L
+                    while (true) {
+                        ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (done - lastReport > 4_000_000) {
+                            onProgress(done.toFloat() / m.sizeBytes); lastReport = done
+                        }
                     }
                 }
             }
+        } finally {
+            conn.disconnect()
         }
-        conn.disconnect()
-
-        val digest = MessageDigest.getInstance("SHA-256")
-        part.inputStream().use { input ->
-            val buf = ByteArray(1 shl 16)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        val hex = digest.digest().joinToString("") { "%02x".format(it) }
-        if (hex != m.sha256) {
-            part.delete()
-            error("Niezgodna suma SHA-256 dla ${m.fileName}; plik usunięty, spróbuj ponownie")
-        }
-        check(part.renameTo(target)) { "Nie udało się zapisać ${target.name}" }
-        onProgress(1f)
     }
 }

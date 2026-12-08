@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleShare(intent)
+        if (savedInstanceState == null) handleShare(intent) // not again after a rotation
         setContent { MaterialTheme { Screen() } }
     }
 
@@ -104,14 +104,19 @@ class MainActivity : ComponentActivity() {
         val live by LiveTranscriber.state.collectAsState()
 
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
+        // The language comes from the service: the view model may be a new one if the
+        // activity was closed (swiped from recents) while the service kept recording.
         LaunchedEffect(rec.recording, rec.finishing) {
             val f = rec.file
-            if (!rec.recording && !rec.finishing && f != null && ui.recordingLang != null) {
-                vm.recordingFinished(f, rec.live)
+            val lang = rec.lang
+            if (!rec.recording && !rec.finishing && f != null && lang != null) {
+                val live = rec.live
+                RecordingService.consume()
+                vm.recordingFinished(f, lang, live)
             }
         }
-        LaunchedEffect(ui.busy || rec.recording) {
-            if (ui.busy || rec.recording) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        LaunchedEffect(ui.busy || rec.recording || rec.finishing) {
+            if (ui.busy || rec.recording || rec.finishing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
@@ -129,7 +134,7 @@ class MainActivity : ComponentActivity() {
                 // Main actions
                 if (rec.recording) {
                     val m = rec.seconds / 60; val s = rec.seconds % 60
-                    Text("● Nagrywam  %02d:%02d  (%s)".format(m, s, ui.recordingLang?.label ?: ""))
+                    Text("● Nagrywam  %02d:%02d  (%s)".format(m, s, rec.lang?.label ?: ""))
                     LinearProgressIndicator(progress = { rec.level.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
                     Button(onClick = { RecordingService.stop(this@MainActivity) }, Modifier.fillMaxWidth()) { Text("Zatrzymaj i zrób notatkę") }
                     if (live.active) LiveText(live)

@@ -22,8 +22,10 @@ const val SAMPLE_RATE = 16_000
 object AudioDecoder {
     fun decode(ctx: Context, uri: Uri, onProgress: (Float) -> Unit = {}): FloatArray {
         val extractor = MediaExtractor()
-        ctx.contentResolver.openFileDescriptor(uri, "r")!!.use { extractor.setDataSource(it.fileDescriptor) }
+        var codec: MediaCodec? = null
         try {
+            (ctx.contentResolver.openFileDescriptor(uri, "r") ?: error("Nie można otworzyć pliku"))
+                .use { extractor.setDataSource(it.fileDescriptor) }
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: error("Plik nie zawiera ścieżki audio")
@@ -31,7 +33,7 @@ object AudioDecoder {
             val inFormat = extractor.getTrackFormat(track)
             val durationUs = if (inFormat.containsKey(MediaFormat.KEY_DURATION)) inFormat.getLong(MediaFormat.KEY_DURATION) else 0L
 
-            val codec = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
+            codec = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
             codec.configure(inFormat, null, null, 0)
             codec.start()
 
@@ -68,7 +70,7 @@ object AudioDecoder {
                     }
                     outIdx >= 0 -> {
                         val out = codec.getOutputBuffer(outIdx)!!.order(ByteOrder.nativeOrder())
-                        out.position(info.offset).limit(info.offset + info.size)
+                        out.limit(info.offset + info.size).position(info.offset)
                         val r = resampler ?: Resampler(inFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE), SAMPLE_RATE)
                             .also { resampler = it }
                         feedMono(out, channels, pcmFloat, r)
@@ -78,10 +80,10 @@ object AudioDecoder {
                 }
             }
             codec.stop()
-            codec.release()
             onProgress(1f)
             return resampler?.result() ?: FloatArray(0)
         } finally {
+            codec?.release() // also on an error or a cancel thrown from onProgress
             extractor.release()
         }
     }
@@ -161,10 +163,24 @@ private class Resampler(private val inRate: Int, private val outRate: Int) {
     }
 }
 
-/** Minimal 16-bit mono WAV writer used by the recorder. */
+/**
+ * Minimal 16-bit mono WAV writer used by the recorder. The header is written
+ * up front with the largest possible length and corrected on [close], so a
+ * file cut short by a crash or a dead battery is still a WAV that decoders
+ * read to the end of the file.
+ */
 class WavWriter(val file: File) : AutoCloseable {
-    private val raf = RandomAccessFile(file, "rw").apply { setLength(0); write(ByteArray(44)) }
+    private val raf = RandomAccessFile(file, "rw").apply { setLength(0); write(header(Int.MAX_VALUE - 43L)) }
     private var dataBytes = 0L
+
+    private fun header(data: Long): ByteArray {
+        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        h.put("RIFF".toByteArray()).putInt((36 + data).toInt()).put("WAVE".toByteArray())
+        h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+        h.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
+        h.put("data".toByteArray()).putInt(data.toInt())
+        return h.array()
+    }
 
     fun write(pcm: ShortArray, n: Int) {
         val bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -174,13 +190,8 @@ class WavWriter(val file: File) : AutoCloseable {
     }
 
     override fun close() {
-        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        h.put("RIFF".toByteArray()).putInt((36 + dataBytes).toInt()).put("WAVE".toByteArray())
-        h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
-        h.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
-        h.put("data".toByteArray()).putInt(dataBytes.toInt())
         raf.seek(0)
-        raf.write(h.array())
+        raf.write(header(dataBytes))
         raf.close()
     }
 }
@@ -207,13 +218,14 @@ object AudioCompressor {
         }
         val codec = MediaCodec.createEncoderByType(mime)
         var muxer: android.media.MediaMuxer? = null
+        var input: java.io.InputStream? = null
         try {
+            input = java.io.BufferedInputStream(wav.inputStream())
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             muxer = android.media.MediaMuxer(out.path, container)
             var track = -1
             val info = MediaCodec.BufferInfo()
-            val input = java.io.BufferedInputStream(wav.inputStream())
             input.skip(44) // WAV header written by WavWriter
             var bytesRead = 0L
             var inputDone = false
@@ -250,13 +262,13 @@ object AudioCompressor {
                     }
                 }
             }
-            input.close()
             muxer.stop()
             return out
         } catch (e: Exception) {
             out.delete()
             throw e
         } finally {
+            input?.close()
             codec.release()
             muxer?.release()
         }
