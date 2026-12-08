@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import androidx.core.app.ServiceCompat
+import android.util.Log
 
 /**
  * Keeps the app in the foreground, with a partial wake lock, while
@@ -45,12 +45,26 @@ class ProcessingService : Service() {
             .setOngoing(true)
             .build()
         // mediaProcessing (Android 15+) is the type meant for long on-device media work.
-        val type = if (Build.VERSION.SDK_INT >= 35) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        // Service.startForeground directly, not ServiceCompat: androidx-core masks the
+        // type with the Android 14 set, which turns mediaProcessing into "none" and
+        // Android then kills the app (InvalidForegroundServiceTypeException).
+        val types = buildList {
+            if (Build.VERSION.SDK_INT >= 35) add(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+            add(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
-        ServiceCompat.startForeground(this, 2, n, type)
+        var started = false
+        for (type in types) {
+            try {
+                startForeground(2, n, type)
+                Log.i(TAG, "foreground service type 0x${type.toString(16)}")
+                started = true
+                break
+            } catch (e: RuntimeException) {
+                // E.g. the 6-hour daily limit of mediaProcessing is used up; try the next type.
+                Log.w(TAG, "foreground service type 0x${type.toString(16)} refused", e)
+            }
+        }
+        if (!started) Log.e(TAG, "no foreground service type accepted")
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:processing")
