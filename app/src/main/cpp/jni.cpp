@@ -19,6 +19,8 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
 static std::atomic<bool> g_cancel{false};
+// Percent of the current whisper_full call, for a progress bar on long windows.
+static std::atomic<int> g_whisper_progress{0};
 
 namespace {
 
@@ -139,6 +141,11 @@ Java_dev_offlinenotes_Native_whisperOpen(JNIEnv *env, jobject, jstring jModel) {
     return reinterpret_cast<jlong>(ctx);
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_offlinenotes_Native_whisperProgress(JNIEnv *, jobject) {
+    return g_whisper_progress.load();
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_dev_offlinenotes_Native_whisperClose(JNIEnv *, jobject, jlong handle) {
     if (handle) whisper_free(reinterpret_cast<whisper_context *>(handle));
@@ -158,6 +165,9 @@ Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jf
     p.n_threads = threads;
     p.abort_callback = [](void *) { return g_cancel.load(); };
     p.abort_callback_user_data = nullptr;
+    g_whisper_progress = 0;
+    p.progress_callback = [](whisper_context *, whisper_state *, int progress, void *) { g_whisper_progress = progress; };
+    p.progress_callback_user_data = nullptr;
     p.language = lang.c_str();
     p.detect_language = false;
     p.translate = false;

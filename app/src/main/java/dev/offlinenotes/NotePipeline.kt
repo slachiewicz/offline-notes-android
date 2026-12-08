@@ -2,10 +2,15 @@ package dev.offlinenotes
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /** Progress events the UI shows while a note is being made. */
 sealed interface Step {
@@ -43,17 +48,38 @@ class NotePipeline(private val ctx: Context) {
             val stamped = StringBuilder()
             onStep(Step.Transcribing(0, ""))
             val handle = Native.whisperOpen(whisper.file(ctx).path)
+            // A window is up to 3 minutes, so between windows the bar would stand
+            // still; this thread moves it with Whisper's own progress meanwhile.
+            val window = AtomicReference(0L to 0L) // start, length in samples
+            val running = AtomicBoolean(true)
+            val ticker = thread(name = "whisper-progress") {
+                while (running.get()) {
+                    try {
+                        Thread.sleep(500)
+                        val (start, len) = window.get()
+                        val done = start + len * Native.whisperProgress().coerceIn(0, 100) / 100
+                        onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
+                    } catch (_: Throwable) {
+                        // Cancelled, or the job ended; the next loop check stops the thread.
+                    }
+                }
+            }
             try {
                 windows.forEach { samples, start ->
+                    window.set(start to samples.size.toLong())
+                    val t0 = SystemClock.elapsedRealtime()
                     val out = Native.whisperChunk(
                         handle, samples, lang.whisperCode, threads,
                         plain.takeLast(200).toString().toByteArray(), start / SAMPLE_RATE, 2,
                     ).toString(Charsets.UTF_8)
-                    appendLines(out, plain, stamped)
+                    Log.i(TAG, "whisper: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), SystemClock.elapsedRealtime() - t0))
+                    synchronized(stamped) { appendLines(out, plain, stamped) }
                     val done = start + samples.size
-                    onStep(Step.Transcribing((100 * done / total).toInt(), stamped.toString()))
+                    onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
                 }
             } finally {
+                running.set(false)
+                ticker.join()
                 Native.whisperClose(handle)
             }
             return fromTranscript(plain.toString().trim(), stamped.toString().trim(), lang, onStep)

@@ -12,6 +12,11 @@ set(GGML_SYSTEM_ARCH "ARM")
 set(GGML_CPU_KLEIDIAI ON)
 set(GGML_OPENMP ON)
 set(GGML_NATIVE OFF)
+# Without a target architecture ggml builds for plain armv8-a, with no dot-product
+# or fp16 instructions, and quantized Whisper and LLM matrices run several times
+# slower. ARMv8.2 with dotprod and fp16 covers phones from about 2018 on; i8mm
+# (2022+) is left out so older phones do not crash with SIGILL.
+set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 set(LLAMA_BUILD_COMMON   OFF CACHE BOOL "" FORCE)

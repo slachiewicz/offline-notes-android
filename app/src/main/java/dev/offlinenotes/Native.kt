@@ -51,5 +51,8 @@ object Native {
 
     external fun whisperClose(handle: Long)
 
+    /** Percent done of the [whisperChunk] call in progress, 0..100. */
+    external fun whisperProgress(): Int
+
     external fun systemInfo(): String
 }
