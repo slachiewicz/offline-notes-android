@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 /** Progress events the UI shows while a note is being made. */
 sealed interface Step {
     data class Decoding(val fraction: Float) : Step
-    data object LoadingWhisper : Step
+    data object LoadingSpeech : Step
     data class Transcribing(val percent: Int, val transcript: String) : Step
     /** The LLM for part [part] of [parts]: loading its file, then reading the prompt. */
     data class LoadingLlm(val part: Int, val parts: Int, val percent: Int) : Step
@@ -26,7 +26,7 @@ sealed interface Step {
 data class NoteResult(val note: String, val transcript: String, val warnings: List<String>, val file: File)
 
 /**
- * Audio → transcript (Whisper, language fixed by the user) → note (Bielik for
+ * Audio → transcript (Whisper or Parakeet, see [SpeechModel]) → note (Bielik for
  * Polish, Gemma for English). Long transcripts are split into parts that fit
  * the model's context, noted separately, then merged.
  */
@@ -35,39 +35,40 @@ class NotePipeline(private val ctx: Context) {
     private val threads = CpuInfo.threads
 
     /**
-     * Decodes [audio] to a temporary PCM file, transcribes it in windows of a few
-     * minutes on one Whisper context, then writes the note. Memory stays flat
+     * Decodes [audio] to a temporary PCM file, transcribes it in windows of one to
+     * three minutes on one open model, then writes the note. Memory stays flat
      * whatever the length of the meeting.
      */
-    fun run(audio: Uri, lang: Language, whisper: ModelFile, onStep: (Step) -> Unit): NoteResult {
-        check(whisper.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
+    fun run(audio: Uri, lang: Language, speech: SpeechModel, onStep: (Step) -> Unit): NoteResult {
+        check(speech.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
 
         val pcm = File(ctx.cacheDir, "decoded.pcm")
         try {
             AudioDecoder.decodeToFile(ctx, audio, pcm) { onStep(Step.Decoding(it)) }
 
-            val windows = PcmWindows(pcm)
+            val windows = PcmWindows(pcm, speech.windowSec)
             val total = windows.totalSamples.coerceAtLeast(1)
             val plain = StringBuilder()
             val stamped = StringBuilder()
-            onStep(Step.LoadingWhisper)
+            onStep(Step.LoadingSpeech)
             val tLoad = SystemClock.elapsedRealtime()
-            val handle = Native.whisperOpen(whisper.file(ctx).path)
-            Nerd.set("Whisper", "${whisper.file(ctx).name}, wczytany w ${SystemClock.elapsedRealtime() - tLoad} ms")
+            val asr = speech.open(ctx, lang, threads)
+            Nerd.set("Mowa", "${speech.label}, wczytany w ${SystemClock.elapsedRealtime() - tLoad} ms")
             Nerd.set("Audio", "%.1f s".format(total / SAMPLE_RATE.toFloat()))
             val tStart = SystemClock.elapsedRealtime()
             onStep(Step.Transcribing(0, ""))
             // A window is up to 3 minutes, so between windows the bar would stand
-            // still; this thread moves it with Whisper's own progress meanwhile.
+            // still; this thread moves it with the model's own progress meanwhile
+            // (Whisper reports it; Parakeet's one-minute windows do not need it).
             val window = AtomicReference(0L to 0L) // start, length in samples
             val running = AtomicBoolean(true)
-            val ticker = thread(name = "whisper-progress") {
+            val ticker = thread(name = "asr-progress") {
                 while (running.get()) {
                     try {
                         Thread.sleep(500)
                         val (start, len) = window.get()
-                        val done = start + len * Native.whisperProgress().coerceIn(0, 100) / 100
-                        Nerd.set("Whisper: tempo", Nerd.speed(done * 1000 / SAMPLE_RATE, SystemClock.elapsedRealtime() - tStart))
+                        val done = start + len * asr.progress().coerceIn(0, 100) / 100
+                        Nerd.set("Mowa: tempo", Nerd.speed(done * 1000 / SAMPLE_RATE, SystemClock.elapsedRealtime() - tStart))
                         onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
                     } catch (_: Throwable) {
                         // Cancelled, or the job ended; the next loop check stops the thread.
@@ -78,13 +79,10 @@ class NotePipeline(private val ctx: Context) {
                 windows.forEach { samples, start ->
                     window.set(start to samples.size.toLong())
                     val t0 = SystemClock.elapsedRealtime()
-                    val out = Native.whisperChunk(
-                        handle, samples, lang.whisperCode, threads,
-                        plain.takeLast(200).toString().toByteArray(), start / SAMPLE_RATE, 2,
-                    ).toString(Charsets.UTF_8)
+                    val out = asr.transcribe(samples, start / SAMPLE_RATE, plain.takeLast(200).toString(), live = false)
                     val ms = SystemClock.elapsedRealtime() - t0
-                    Log.i(TAG, "whisper: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), ms))
-                    Nerd.set("Whisper: ostatnie okno", "%.1f s audio w %.1f s".format(samples.size / SAMPLE_RATE.toFloat(), ms / 1000f))
+                    Log.i(TAG, "${speech.id}: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), ms))
+                    Nerd.set("Mowa: ostatnie okno", "%.1f s audio w %.1f s".format(samples.size / SAMPLE_RATE.toFloat(), ms / 1000f))
                     synchronized(stamped) { appendLines(out, plain, stamped) }
                     val done = start + samples.size
                     onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
@@ -92,7 +90,7 @@ class NotePipeline(private val ctx: Context) {
             } finally {
                 running.set(false)
                 ticker.join()
-                Native.whisperClose(handle)
+                asr.close()
             }
             return fromTranscript(plain.toString().trim(), stamped.toString().trim(), lang, onStep)
         } finally {

@@ -12,12 +12,17 @@ The user picks the meeting language before each recording or import:
 
 | Language | Speech to text | Note model |
 |---|---|---|
-| Polski | Whisper large-v3-turbo (or small) | Bielik 1.5B v3 Instruct, Q5_K_M (1.14 GB) |
-| English | Whisper large-v3-turbo (or small) | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
+| Polski | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Bielik 1.5B v3 Instruct, Q5_K_M (1.14 GB) |
+| English | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
 Whisper runs with the chosen language forced, not detected. The Whisper files
 are large-v3-turbo Q5_0 (0.57 GB) and small Q5_1 (0.19 GB). A run needs only the
 models for its language and mode; the app names the missing ones.
+
+Parakeet TDT 0.6B v3 (NVIDIA, int8 for sherpa-onnx, 0.67 GB in four files) is an
+option in the settings, for live text and for files. It detects the language
+itself among 25 European ones, adds punctuation, and decodes a chunk in one
+encoder pass instead of word by word, so it is faster than Whisper.
 
 The note has three parts: a summary, the decisions, and a table of action items
 (who, what, by when). The model is told not to invent people, and the app
@@ -70,7 +75,8 @@ SDK syncs finished files only. Use the phone microphone or a USB-C microphone.
 
 Native code: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 and
 [llama.cpp](https://github.com/ggml-org/llama.cpp) v1.1.1, fetched by CMake at
-build time and sharing one copy of ggml.
+build time and sharing one copy of ggml. Parakeet runs on
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v2.0.3 (ONNX Runtime), from JitPack.
 
 ## Build
 
@@ -124,7 +130,7 @@ The app is licensed under the [Apache License 2.0](LICENSE).
 
 The models are downloaded at first use and are not part of this repository. They
 come under their own terms: Bielik (SpeakLeash) under Apache 2.0, Gemma under the
-Gemma Terms of Use, and Whisper (OpenAI) under MIT. whisper.cpp and llama.cpp are
-MIT-licensed.
+Gemma Terms of Use, Whisper (OpenAI) under MIT, and Parakeet (NVIDIA) under
+CC-BY-4.0. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx Apache 2.0.
 
 Thanks to [SpeakLeash](https://speakleash.org) for the open Polish Bielik model.

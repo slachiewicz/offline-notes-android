@@ -3,6 +3,7 @@ package dev.offlinenotes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.LinkedBlockingQueue
@@ -14,7 +15,7 @@ import kotlin.math.sqrt
 data class LiveState(
     val active: Boolean = false,
     val text: String = "",      // timestamped lines, as shown on screen
-    val queued: Int = 0,        // chunks waiting for Whisper; grows if the phone cannot keep up
+    val queued: Int = 0,        // chunks waiting for the model; grows if the phone cannot keep up
     val error: String? = null,
     /** Tentative text of the sentence still being spoken; replaced when its chunk is final. */
     val partial: String = "",
@@ -25,14 +26,21 @@ data class LiveTranscript(val plain: String, val timestamped: String)
 
 /**
  * Cuts the microphone stream into chunks at pauses in speech and transcribes
- * each one while the meeting goes on. Whisper is not a streaming model, so
+ * each one while the meeting goes on. Neither Whisper nor Parakeet streams, so
  * between cuts the audio of the current chunk so far is transcribed again every
  * [PARTIAL_EVERY_FRAMES] as tentative text, which the final pass replaces.
  *
  * [feed] is called from the recording thread; transcription runs on its own
  * thread so a slow chunk never drops audio (the WAV file is written regardless).
  */
-class LiveTranscriber(modelPath: String, private val lang: Language, private val threads: Int = CpuInfo.threads) {
+class LiveTranscriber(
+    ctx: Context,
+    private val speech: SpeechModel,
+    private val lang: Language,
+    private val threads: Int = CpuInfo.threads,
+) {
+    private val app = ctx.applicationContext
+
 
     companion object {
         private val _state = MutableStateFlow(LiveState())
@@ -84,33 +92,33 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
         Native.resetCancel() // a cancelled note job earlier must not abort these chunks
     }
 
-    private val worker = thread(name = "live-whisper") {
-        val handle = try {
+    private val worker = thread(name = "live-asr") {
+        val asr: Asr? = try {
             val t = SystemClock.elapsedRealtime()
-            Native.whisperOpen(modelPath).also {
-                Nerd.set("Whisper", "${java.io.File(modelPath).name}, wczytany w ${SystemClock.elapsedRealtime() - t} ms")
+            speech.open(app, lang, threads).also {
+                Nerd.set("Mowa", "${speech.label}, wczytany w ${SystemClock.elapsedRealtime() - t} ms")
             }
         } catch (e: Throwable) {
             // Throwable: an unsupported CPU fails in Native's initializer with an Error.
             val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message
             _state.update { it.copy(error = "Nie udało się wczytać modelu: $reason") }
-            0L
+            null
         }
         try {
             while (true) {
                 // Final chunks first; with none waiting, refresh the tentative text.
                 val c = queue.poll(150, TimeUnit.MILLISECONDS)
                 if (c === poison) break
-                if (handle == 0L) continue
+                if (asr == null) continue
                 if (c == null) {
                     val p = partial.getAndSet(null) ?: continue
                     partials++
-                    val text = decode(handle, p).lineSequence().joinToString(" ") { it.substringAfter("] ").trim() }.trim()
+                    val text = decode(asr, p).lineSequence().joinToString(" ") { it.substringAfter("] ").trim() }.trim()
                     // A final chunk cut meanwhile makes this text stale; it would flash back.
                     if (queue.isEmpty()) _state.update { it.copy(partial = text) }
                     continue
                 }
-                val out = decode(handle, c)
+                val out = decode(asr, c)
                 finals++
                 Nerd.set("Fragmenty", "$finals gotowych, $partials podglądów")
                 Nerd.set("Opóźnienie tekstu", "%.1f s od pauzy do tekstu".format((SystemClock.elapsedRealtime() - c.cutAt) / 1000f))
@@ -118,15 +126,14 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
                 _state.update { it.copy(text = stamped.toString(), queued = queue.size, partial = "") }
             }
         } finally {
-            if (handle != 0L) Native.whisperClose(handle)
+            asr?.close()
         }
     }
 
-    private fun decode(handle: Long, c: Chunk): String {
+    private fun decode(asr: Asr, c: Chunk): String {
         val t0 = SystemClock.elapsedRealtime()
         return try {
-            Native.whisperChunk(handle, c.samples, lang.whisperCode, threads, plain.takeLast(200).toString().toByteArray(), c.offsetSec, 1)
-                .toString(Charsets.UTF_8)
+            asr.transcribe(c.samples, c.offsetSec, plain.takeLast(200).toString(), live = true)
         } catch (e: Exception) {
             _state.update { it.copy(error = e.message) }
             ""
@@ -136,7 +143,7 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
             Log.d(TAG, "live: %.1f s of audio in %d ms".format(sec, ms))
             audioMs += (sec * 1000).toLong(); workMs += ms
             Nerd.set("Ostatnie dekodowanie", "%.1f s audio w %d ms".format(sec, ms))
-            Nerd.set("Whisper: tempo", "${Nerd.speed(audioMs, workMs)} (z podglądami)")
+            Nerd.set("Mowa: tempo", "${Nerd.speed(audioMs, workMs)} (z podglądami)")
             Nerd.set("Kolejka", "${queue.size}")
         }
     }

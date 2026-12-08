@@ -200,7 +200,7 @@ class MainActivity : ComponentActivity() {
         // Re-read on download so the "get models" hint disappears once they are here.
         val modelsMissing = remember(ui.modelsVersion) {
             Language.entries.none { it.llm.isReady(this) } ||
-                listOf(Models.whisperSmall, Models.whisperTurbo).none { it.isReady(this) }
+                SpeechModel.all.none { it.isReady(this) }
         }
 
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
@@ -686,7 +686,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LanguageCard(lang: Language, title: String, detail: String, badge: Color, onBadge: Color) {
         Surface(
-            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel()?.file(this)) } },
+            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel()) } },
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -714,12 +714,23 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text("Transkrypcja", style = MaterialTheme.typography.titleMedium)
-                Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Szybki model small, tekst widać w trakcie spotkania")
+                Toggle(
+                    ui.parakeet, vm::setParakeet, "Parakeet (NVIDIA) zamiast Whisper",
+                    "Na żywo i dla plików; szybszy, z interpunkcją. Whisper zostaje jako zapas",
+                )
+                Toggle(
+                    ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania",
+                    if (ui.parakeet) "Tekst widać w trakcie spotkania" else "Szybki model small, tekst widać w trakcie spotkania",
+                )
                 Toggle(
                     ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
-                    "Jeszcze raz modelem turbo; trwa dłużej", enabled = ui.liveTranscription,
+                    if (ui.parakeet) "Jeszcze raz całe nagranie, w dłuższych kawałkach" else "Jeszcze raz modelem turbo; trwa dłużej",
+                    enabled = ui.liveTranscription,
                 )
-                Toggle(ui.fastWhisper, vm::setFastWhisper, "Szybki model dla importów", "Więcej błędów, ale kilka razy szybciej")
+                Toggle(
+                    ui.fastWhisper, vm::setFastWhisper, "Szybki Whisper dla importów", "Więcej błędów, ale kilka razy szybciej",
+                    enabled = !ui.parakeet,
+                )
                 Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po notatce", "Zostają notatka i transkrypcja")
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
@@ -754,20 +765,23 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ModelsList(ui: UiState) {
-        listOf(Models.whisperSmall, Models.whisperTurbo, Models.bielik, Models.gemma).forEach { m ->
-            val ready = remember(ui.modelsVersion) { m.isReady(this) }
-            val progress = ui.downloads[m.fileName]
+        // One row per model; Parakeet is four files downloaded as one.
+        val rows = SpeechModel.all.map { Triple(it.id, it.label, it.files) } +
+            listOf(Models.bielik, Models.gemma).map { Triple(it.fileName, it.label, listOf(it)) }
+        rows.forEach { (key, label, files) ->
+            val ready = remember(ui.modelsVersion) { files.all { it.isReady(this) } }
+            val progress = ui.downloads[key]
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(m.label, style = MaterialTheme.typography.bodyLarge)
-                    Text("%.2f GB".format(m.sizeBytes / 1e9), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                    Text("%.2f GB".format(files.sumOf { it.sizeBytes } / 1e9), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (progress != null) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().padding(top = 6.dp))
                 }
                 Spacer(Modifier.width(12.dp))
                 when {
                     ready -> Pill(AppIcons.Check, "Gotowy", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     progress != null -> Text("%d%%".format((100 * progress).toInt()), style = MaterialTheme.typography.labelLarge)
-                    else -> FilledTonalButton(onClick = { vm.download(m) }) {
+                    else -> FilledTonalButton(onClick = { vm.download(key, label, files) }) {
                         Icon(AppIcons.Download, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Pobierz")

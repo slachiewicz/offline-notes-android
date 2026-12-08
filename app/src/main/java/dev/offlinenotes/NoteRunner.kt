@@ -22,7 +22,7 @@ import java.util.concurrent.CancellationException
 data class NoteRequest(
     val lang: Language,
     val audio: Uri? = null,
-    val whisper: ModelFile? = null,
+    val speech: SpeechModel? = null,
     val live: LiveTranscript? = null,
     val recording: File? = null,      // an in-app recording to compress or delete once the note exists
     val deleteRecording: Boolean = false,
@@ -112,9 +112,9 @@ object NoteRunner {
 
     fun clear() = _state.update { if (it.busy) it else RunState(compressing = it.compressing) }
 
-    /** The stages this request goes through; a live transcript skips decoding and Whisper. */
+    /** The stages this request goes through; a live transcript skips decoding and transcription. */
     private fun phasesFor(req: NoteRequest): List<Phase> = buildList {
-        if (req.whisper != null || req.live == null) {
+        if (req.speech != null || req.live == null) {
             add(Phase("decode", "Dekodowanie nagrania"))
             add(Phase("transcribe", "Transkrypcja"))
         }
@@ -147,7 +147,7 @@ object NoteRunner {
             ensureActive()
             val name = when (step) {
                 is Step.Decoding -> "decoding"
-                is Step.LoadingWhisper -> "loading whisper"
+                is Step.LoadingSpeech -> "loading speech model"
                 is Step.Transcribing -> "transcribing"
                 is Step.LoadingLlm -> "loading llm ${step.part}/${step.parts}"
                 is Step.ReadingPrompt -> "reading prompt ${step.part}/${step.parts}"
@@ -161,7 +161,7 @@ object NoteRunner {
             fun part(p: Int, n: Int) = if (n > 1) " · część $p z $n" else ""
             when (step) {
                 is Step.Decoding -> advance("decode", step.fraction, "")
-                is Step.LoadingWhisper -> advance("transcribe", null, "Wczytuję model ${req.whisper?.label ?: ""}")
+                is Step.LoadingSpeech -> advance("transcribe", null, "Wczytuję model ${req.speech?.label ?: ""}")
                 is Step.Transcribing -> {
                     advance("transcribe", step.percent / 100f, "${step.percent}%")
                     _state.update { it.copy(liveText = step.transcript.takeLast(4000)) }
@@ -175,14 +175,14 @@ object NoteRunner {
             }
         }
         Log.i(
-            TAG, "note start: lang=$lang whisper=${req.whisper?.fileName} live=${req.live != null} " +
+            TAG, "note start: lang=$lang speech=${req.speech?.id} live=${req.live != null} " +
                 "audio=${req.audio} llm=${lang.llm.fileName} cpu=${BuildConfig.CPU_TARGET} threads=${CpuInfo.threads}",
         )
         val pipeline = NotePipeline(ctx)
-        if (req.whisper == null && req.live != null) {
+        if (req.speech == null && req.live != null) {
             pipeline.fromTranscript(req.live.plain, req.live.timestamped, lang, onStep)
         } else {
-            pipeline.run(req.audio ?: error("Brak nagrania"), lang, req.whisper ?: error("Brak modelu Whisper"), onStep)
+            pipeline.run(req.audio ?: error("Brak nagrania"), lang, req.speech ?: error("Brak modelu mowy"), onStep)
         }
     }
 

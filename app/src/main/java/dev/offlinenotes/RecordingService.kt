@@ -50,13 +50,13 @@ class RecordingService : Service() {
         private val _state = MutableStateFlow(RecState())
         val state: StateFlow<RecState> = _state
 
-        /** [liveModel] non-null turns on live transcription with that Whisper model. */
-        fun start(ctx: Context, lang: Language, liveModel: File?) {
+        /** [liveModel] non-null turns on live transcription with that model. */
+        fun start(ctx: Context, lang: Language, liveModel: SpeechModel?) {
             _state.value = RecState() // forget the previous recording's file and transcript
             ctx.startForegroundService(
                 Intent(ctx, RecordingService::class.java).setAction(ACTION_START)
                     .putExtra(EXTRA_LANG, lang.name)
-                    .putExtra(EXTRA_LIVE_MODEL, liveModel?.path),
+                    .putExtra(EXTRA_LIVE_MODEL, liveModel?.id),
             )
         }
 
@@ -78,7 +78,7 @@ class RecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> if (!running) begin(
                 Language.valueOf(intent.getStringExtra(EXTRA_LANG) ?: Language.PL.name),
-                intent.getStringExtra(EXTRA_LIVE_MODEL),
+                SpeechModel.byId(intent.getStringExtra(EXTRA_LIVE_MODEL)),
             )
             ACTION_STOP -> finish()
         }
@@ -86,7 +86,7 @@ class RecordingService : Service() {
     }
 
     @SuppressLint("MissingPermission") // checked by the UI before starting
-    private fun begin(lang: Language, liveModel: String?) {
+    private fun begin(lang: Language, liveModel: SpeechModel?) {
         check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Nagrywanie", NotificationManager.IMPORTANCE_LOW))
@@ -123,7 +123,7 @@ class RecordingService : Service() {
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:recording")
             .apply { acquire(12L * 60 * 60 * 1000) }
 
-        val live = liveModel?.let { LiveTranscriber(it, lang) }
+        val live = liveModel?.let { LiveTranscriber(this, it, lang) }
 
         running = true
         _state.value = RecState(recording = true, file = file, lang = lang)

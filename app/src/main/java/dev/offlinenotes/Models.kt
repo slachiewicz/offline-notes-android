@@ -21,9 +21,14 @@ data class ModelFile(
     val sizeBytes: Long,
     val sha256: String,
     val label: String,
+    /** Subfolder of the models folder, for models made of several files with generic names. */
+    val dir: String = "",
 ) {
     val url get() = "https://huggingface.co/$repo/resolve/$revision/$fileName"
-    fun file(ctx: Context) = File(File(ctx.filesDir, "models"), fileName)
+    fun file(ctx: Context): File {
+        val base = File(ctx.filesDir, "models")
+        return File(if (dir.isEmpty()) base else File(base, dir), fileName)
+    }
     fun isReady(ctx: Context) = file(ctx).let { it.exists() && it.length() == sizeBytes }
 }
 
@@ -62,6 +67,24 @@ object Models {
     )
 
     fun whisper(fast: Boolean) = if (fast) whisperSmall else whisperTurbo
+
+    /** NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0), int8, as exported for sherpa-onnx. */
+    val parakeetFiles: List<ModelFile> = listOf(
+        "encoder.int8.onnx" to (652_282_294L to "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+        "decoder.int8.onnx" to (11_845_274L to "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+        "joiner.int8.onnx" to (6_355_277L to "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+        "tokens.txt" to (93_939L to "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    ).map { (name, meta) ->
+        ModelFile(
+            fileName = name,
+            repo = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+            revision = "ed5d745623472f97cfc2e6c2916ee248798fc5a8",
+            sizeBytes = meta.first,
+            sha256 = meta.second,
+            label = "Parakeet v3 ($name)",
+            dir = "parakeet-tdt-0.6b-v3",
+        )
+    }
 
     /**
      * Downloads [m] unless it is already present, resuming a partial file, then

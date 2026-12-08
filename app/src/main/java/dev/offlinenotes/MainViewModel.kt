@@ -23,8 +23,9 @@ data class UiState(
     val fastWhisper: Boolean = false,       // small instead of turbo for files and non-live recordings
     val liveTranscription: Boolean = true,  // show text during the meeting (Whisper small)
     val accurateFinalPass: Boolean = false, // after a live recording, transcribe again with turbo
+    val parakeet: Boolean = false,          // Parakeet instead of Whisper, live and for files
     val deleteRecording: Boolean = false,   // drop the audio once the note exists, instead of compressing it
-    val downloads: Map<String, Float> = emptyMap(), // file name -> fraction
+    val downloads: Map<String, Float> = emptyMap(), // model id -> fraction
     val error: String? = null,
     val modelsVersion: Int = 0,     // bumped after a download so the UI re-reads file state
     val recordingsVersion: Int = 0, // bumped when a recording is deleted
@@ -37,7 +38,8 @@ data class UiState(
  */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
-    private val _ui = MutableStateFlow(UiState())
+    private val prefs = app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+    private val _ui = MutableStateFlow(UiState(parakeet = prefs.getBoolean("parakeet", false)))
     val ui: StateFlow<UiState> = _ui
 
     private val busyMessage = "Poczekaj na koniec nagrania i notatki, potem spróbuj ponownie"
@@ -53,17 +55,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
     fun setAccurateFinalPass(v: Boolean) = _ui.update { it.copy(accurateFinalPass = v) }
     fun setDeleteRecording(v: Boolean) = _ui.update { it.copy(deleteRecording = v) }
+    fun setParakeet(v: Boolean) {
+        prefs.edit().putBoolean("parakeet", v).apply()
+        _ui.update { it.copy(parakeet = v) }
+    }
 
-    /** Whisper model for live text during a recording, or null when live mode is off. */
-    fun liveModel(): ModelFile? = if (_ui.value.liveTranscription) Models.whisperSmall else null
+    /** Model for live text during a recording, or null when live mode is off. */
+    fun liveModel(): SpeechModel? = when {
+        !_ui.value.liveTranscription -> null
+        _ui.value.parakeet -> SpeechModel.Parakeet
+        else -> SpeechModel.Whisper(Models.whisperSmall)
+    }
 
-    /** Whisper model for transcribing a whole file, or null when the live transcript is used as is. */
-    private fun fileModel(src: Source): ModelFile? {
+    /** Model for transcribing a whole file, or null when the live transcript is used as is. */
+    private fun fileModel(src: Source): SpeechModel? {
         val u = _ui.value
         return when {
             src is Source.NewRecording && u.liveTranscription && !u.accurateFinalPass -> null
-            src is Source.NewRecording && u.liveTranscription -> Models.whisperTurbo
-            else -> Models.whisper(u.fastWhisper)
+            u.parakeet -> SpeechModel.Parakeet
+            src is Source.NewRecording && u.liveTranscription -> SpeechModel.Whisper(Models.whisperTurbo)
+            else -> SpeechModel.Whisper(Models.whisper(u.fastWhisper))
         }
     }
 
@@ -72,28 +83,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(error = null) }
     }
 
-    private fun requiredModels(src: Source, lang: Language) = listOfNotNull(
-        if (src is Source.NewRecording) liveModel() else null,
-        fileModel(src),
-        lang.llm,
-    ).distinct()
+    /** Labels of the models this job needs that are not downloaded yet. */
+    private fun missingModels(src: Source, lang: Language): List<String> =
+        listOfNotNull(if (src is Source.NewRecording) liveModel() else null, fileModel(src))
+            .distinctBy { it.id }.filterNot { it.isReady(ctx) }.map { it.label } +
+            listOf(lang.llm).filterNot { it.isReady(ctx) }.map { it.label }
 
     /** Called from the language dialog: the user's choice decides both models. */
     fun languageChosen(lang: Language, startRecording: () -> Unit) {
         val src = _ui.value.askLanguageFor ?: return
         _ui.update { it.copy(askLanguageFor = null) }
-        val missing = requiredModels(src, lang).filterNot { it.isReady(ctx) }
+        val missing = missingModels(src, lang)
         if (missing.isNotEmpty()) {
-            _ui.update { it.copy(error = "Brakuje modeli: ${missing.joinToString { m -> m.label }}. Pobierz je poniżej.") }
+            _ui.update { it.copy(error = "Brakuje modeli: ${missing.joinToString()}. Pobierz je w ustawieniach.") }
             return
         }
-        val whisper = Models.whisper(_ui.value.fastWhisper)
+        val speech = fileModel(src)
         when (src) {
             Source.NewRecording -> startRecording()
-            is Source.Imported -> startNote(NoteRequest(lang, audio = src.uri, whisper = whisper))
+            is Source.Imported -> startNote(NoteRequest(lang, audio = src.uri, speech = speech))
             is Source.Existing -> startNote(
                 NoteRequest(
-                    lang, audio = Uri.fromFile(src.file), whisper = whisper,
+                    lang, audio = Uri.fromFile(src.file), speech = speech,
                     recording = src.file, deleteRecording = _ui.value.deleteRecording,
                 ),
             )
@@ -109,9 +120,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             // No model chosen and no live text: the options were reset with a new view
             // model while a recording without live mode ran. Use a model that is here.
-            val whisper = model ?: listOf(Models.whisperTurbo, Models.whisperSmall).firstOrNull { it.isReady(ctx) }
-                ?: Models.whisperTurbo
-            startNote(NoteRequest(lang, audio = Uri.fromFile(wav), whisper = whisper, recording = wav, deleteRecording = del))
+            val speech = model ?: SpeechModel.all.reversed().firstOrNull { it.isReady(ctx) }
+                ?: SpeechModel.Whisper(Models.whisperTurbo)
+            startNote(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
         }
     }
 
@@ -126,16 +137,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(recordingsVersion = it.recordingsVersion + 1) }
     }
 
-    fun download(m: ModelFile) {
-        if (m.fileName in _ui.value.downloads) return
+    /** Downloads the files of one model in turn under [key], reporting progress over all of them. */
+    fun download(key: String, label: String, files: List<ModelFile>) {
+        if (key in _ui.value.downloads) return
         viewModelScope.launch {
-            _ui.update { it.copy(downloads = it.downloads + (m.fileName to 0f), error = null) }
+            _ui.update { it.copy(downloads = it.downloads + (key to 0f), error = null) }
             try {
-                Models.download(ctx, m) { f -> _ui.update { it.copy(downloads = it.downloads + (m.fileName to f)) } }
+                val total = files.sumOf { it.sizeBytes }.toFloat()
+                var before = 0L
+                for (m in files) {
+                    Models.download(ctx, m) { f ->
+                        _ui.update { it.copy(downloads = it.downloads + (key to (before + f * m.sizeBytes) / total)) }
+                    }
+                    before += m.sizeBytes
+                }
             } catch (e: Exception) {
-                _ui.update { it.copy(error = "Pobieranie ${m.label}: ${e.message}") }
+                _ui.update { it.copy(error = "Pobieranie $label: ${e.message}") }
             } finally {
-                _ui.update { it.copy(downloads = it.downloads - m.fileName, modelsVersion = it.modelsVersion + 1) }
+                _ui.update { it.copy(downloads = it.downloads - key, modelsVersion = it.modelsVersion + 1) }
             }
         }
     }

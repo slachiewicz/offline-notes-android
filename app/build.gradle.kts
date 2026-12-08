@@ -68,6 +68,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    packaging {
+        // sherpa-onnx's C and C++ APIs; the app uses only its JNI library.
+        jniLibs.excludes += listOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -88,6 +93,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // Parakeet runs on sherpa-onnx; Whisper and the LLMs stay on ggml (src/main/cpp).
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.3@aar")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
