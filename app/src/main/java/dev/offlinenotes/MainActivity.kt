@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -392,33 +393,90 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun WorkingPanel(run: RunState) {
-        Panel {
-            val p = run.progress
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(96.dp)) {
-                val shown by animateFloatAsState(p ?: 0f, label = "progress")
-                if (p != null) {
-                    CircularProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxSize(), strokeWidth = 6.dp)
-                    Text("${(100 * p).toInt()}%", style = MaterialTheme.typography.titleMedium)
-                } else {
-                    CircularProgressIndicator(modifier = Modifier.fillMaxSize(), strokeWidth = 6.dp)
-                }
+        // Elapsed times tick once a second even when no step changes.
+        var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(Unit) {
+            while (isActive) {
+                now = SystemClock.elapsedRealtime()
+                delay(1000)
             }
-            Text(run.stepLabel, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        }
+        Panel {
+            Text("Tworzę notatkę", style = MaterialTheme.typography.titleLarge, modifier = Modifier.fillMaxWidth())
+            run.phases.forEach { PhaseRow(it, now) }
             Text(
                 "Możesz wygasić ekran: notatka powstaje dalej w tle.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
             if (run.liveText.isNotBlank()) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium) {
+                val scroll = rememberScrollState()
+                LaunchedEffect(run.liveText.length) { scroll.animateScrollTo(scroll.maxValue) }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                ) {
                     Text(
-                        run.liveText.takeLast(1500), Modifier.fillMaxWidth().padding(12.dp),
-                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                        run.liveText.takeLast(3000), Modifier.verticalScroll(scroll).padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
             OutlinedButton(onClick = vm::cancel) { Text("Przerwij") }
         }
+    }
+
+    @Composable
+    private fun PhaseRow(p: Phase, now: Long) {
+        val elapsed = when {
+            p.done -> p.endedAt - p.startedAt
+            p.active -> now - p.startedAt
+            else -> -1
+        }
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        p.done -> Box(
+                            Modifier.size(24.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+                        p.active -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
+                        else -> Box(Modifier.size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outlineVariant))
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        p.title, style = MaterialTheme.typography.titleSmall,
+                        color = if (p.active || p.done) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val eta = p.progress?.takeIf { p.active && it in 0.05f..0.99f && elapsed > 3000 }
+                        ?.let { " · zostało ~${clock((elapsed * (1 - it) / it).toLong())}" } ?: ""
+                    if (p.active && (p.detail.isNotEmpty() || eta.isNotEmpty())) {
+                        Text(p.detail + eta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (elapsed >= 0) {
+                    Text(clock(elapsed), style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
+                }
+            }
+            if (p.active) {
+                val prog = p.progress
+                val mod = Modifier.fillMaxWidth().padding(start = 40.dp, top = 6.dp)
+                if (prog != null) {
+                    val shown by animateFloatAsState(prog, label = "phase")
+                    LinearProgressIndicator(progress = { shown }, modifier = mod)
+                } else {
+                    LinearProgressIndicator(modifier = mod)
+                }
+            }
+        }
+    }
+
+    private fun clock(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
     }
 
     /**

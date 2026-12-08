@@ -71,19 +71,23 @@ size_t utf8_complete_prefix(const std::string &s) {
 struct Listener {
     JNIEnv *env;
     jobject obj;
-    jmethodID on_progress;
+    jmethodID on_stage;
     jmethodID on_text;
+
+    // Stages reported through onStage(stage, percent); see NativeListener.
+    static constexpr int LOADING = 0;
+    static constexpr int READING = 1;
 
     Listener(JNIEnv *e, jobject o) : env(e), obj(o) {
         jclass c = env->GetObjectClass(o);
-        on_progress = env->GetMethodID(c, "onProgress", "(I)V");
+        on_stage = env->GetMethodID(c, "onStage", "(II)V");
         on_text = env->GetMethodID(c, "onText", "([B)V");
     }
     // A Kotlin exception in a callback stops the native loop through the cancel
     // flag; the pending exception is what the caller then sees.
-    void progress(int p) const {
+    void stage(int s, int p) const {
         if (env->ExceptionCheck()) return;
-        env->CallVoidMethod(obj, on_progress, p);
+        env->CallVoidMethod(obj, on_stage, s, p);
         if (env->ExceptionCheck()) g_cancel = true;
     }
     void text(const std::string &s) const {
@@ -217,6 +221,12 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0;
+    // Loading runs on this thread, so the callback may call back into Kotlin.
+    mparams.progress_callback = [](float p, void *ud) {
+        static_cast<const Listener *>(ud)->stage(Listener::LOADING, static_cast<int>(100 * p));
+        return !g_cancel.load();
+    };
+    mparams.progress_callback_user_data = &listener;
     llama_model *model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) {
         throw_java(env, "java/lang/IllegalStateException", "Cannot load model: " + model_path);
@@ -298,7 +308,7 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         fill(tokens.data() + off, n, n_pos);
         if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) error = "prompt decode failed";
         n_pos += n;
-        listener.progress(100 * (off + n) / n_prompt);
+        listener.stage(Listener::READING, 100 * (off + n) / n_prompt);
         if (g_cancel) error = "cancelled";
     }
 

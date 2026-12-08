@@ -15,8 +15,12 @@ import kotlin.concurrent.thread
 /** Progress events the UI shows while a note is being made. */
 sealed interface Step {
     data class Decoding(val fraction: Float) : Step
+    data object LoadingWhisper : Step
     data class Transcribing(val percent: Int, val transcript: String) : Step
-    data class Writing(val part: Int, val parts: Int, val note: String) : Step
+    /** The LLM for part [part] of [parts]: loading its file, then reading the prompt. */
+    data class LoadingLlm(val part: Int, val parts: Int, val percent: Int) : Step
+    data class ReadingPrompt(val part: Int, val parts: Int, val percent: Int) : Step
+    data class Writing(val part: Int, val parts: Int, val note: String, val tokens: Int) : Step
 }
 
 data class NoteResult(val note: String, val transcript: String, val warnings: List<String>, val file: File)
@@ -46,8 +50,9 @@ class NotePipeline(private val ctx: Context) {
             val total = windows.totalSamples.coerceAtLeast(1)
             val plain = StringBuilder()
             val stamped = StringBuilder()
-            onStep(Step.Transcribing(0, ""))
+            onStep(Step.LoadingWhisper)
             val handle = Native.whisperOpen(whisper.file(ctx).path)
+            onStep(Step.Transcribing(0, ""))
             // A window is up to 3 minutes, so between windows the bar would stand
             // still; this thread moves it with Whisper's own progress meanwhile.
             val window = AtomicReference(0L to 0L) // start, length in samples
@@ -100,7 +105,7 @@ class NotePipeline(private val ctx: Context) {
             val parts = splitText(plain, budget)
             try {
                 notes = parts.mapIndexed { i, part ->
-                    normalizeHeadings(generate(lang, lang.notePrompt(part)) { onStep(Step.Writing(i + 1, parts.size, it)) }, lang)
+                    normalizeHeadings(generate(lang, lang.notePrompt(part), i + 1, parts.size, onStep), lang)
                 }
                 break
             } catch (e: IllegalArgumentException) {
@@ -120,7 +125,7 @@ class NotePipeline(private val ctx: Context) {
             }
             notes = groups.map { g ->
                 if (g.size == 1) g[0]
-                else normalizeHeadings(generate(lang, lang.mergePrompt(g)) { onStep(Step.Writing(total, total, it)) }, lang)
+                else normalizeHeadings(generate(lang, lang.mergePrompt(g), total, total, onStep), lang)
             }
         }
         val note = notes[0]
@@ -129,19 +134,38 @@ class NotePipeline(private val ctx: Context) {
         return NoteResult(note.trim(), timestamped, warnings, save(note, timestamped, warnings, lang))
     }
 
-    private fun generate(lang: Language, prompt: String, onText: (String) -> Unit): String {
+    private fun generate(lang: Language, prompt: String, part: Int, parts: Int, onStep: (Step) -> Unit): String {
         val sb = StringBuilder()
-        return Native.generate(
+        var tokens = 0
+        onStep(Step.LoadingLlm(part, parts, 0))
+        val t0 = SystemClock.elapsedRealtime()
+        var tFirst = 0L
+        val out = Native.generate(
             lang.llm.file(ctx).path,
             lang.system.toByteArray(), prompt.toByteArray(),
             lang.nCtx, 1024, threads,
             object : NativeListener {
-                override fun onProgress(percent: Int) {}
+                override fun onStage(stage: Int, percent: Int) {
+                    onStep(
+                        if (stage == NativeListener.LOADING) Step.LoadingLlm(part, parts, percent)
+                        else Step.ReadingPrompt(part, parts, percent),
+                    )
+                }
                 override fun onText(bytes: ByteArray) {
-                    sb.append(String(bytes, Charsets.UTF_8)); onText(sb.toString())
+                    if (tokens == 0) tFirst = SystemClock.elapsedRealtime()
+                    tokens++ // one callback per token, or fewer when a character spans tokens
+                    sb.append(String(bytes, Charsets.UTF_8))
+                    onStep(Step.Writing(part, parts, sb.toString(), tokens))
                 }
             },
         ).toString(Charsets.UTF_8)
+        val tEnd = SystemClock.elapsedRealtime()
+        Log.i(
+            TAG, "llm: prompt ${prompt.length} chars, until first token %d ms, %d tokens in %d ms".format(
+                (if (tFirst > 0) tFirst else tEnd) - t0, tokens, if (tFirst > 0) tEnd - tFirst else 0,
+            ),
+        )
+        return out
     }
 
     private fun save(note: String, transcript: String, warnings: List<String>, lang: Language): File {

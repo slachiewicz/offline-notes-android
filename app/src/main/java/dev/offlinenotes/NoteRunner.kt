@@ -3,6 +3,7 @@ package dev.offlinenotes
 import android.content.Context
 import android.util.Log
 import android.net.Uri
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,10 +28,21 @@ data class NoteRequest(
     val deleteRecording: Boolean = false,
 )
 
+/** One stage of making a note, as shown in the list on screen. */
+data class Phase(
+    val key: String,
+    val title: String,
+    val active: Boolean = false,
+    val done: Boolean = false,
+    val progress: Float? = null, // null: running, amount unknown
+    val detail: String = "",
+    val startedAt: Long = 0,     // SystemClock.elapsedRealtime
+    val endedAt: Long = 0,
+)
+
 data class RunState(
     val busy: Boolean = false,
-    val stepLabel: String = "",
-    val progress: Float? = null,
+    val phases: List<Phase> = emptyList(),
     val liveText: String = "",
     val result: NoteResult? = null,
     val error: String? = null,
@@ -66,7 +78,7 @@ object NoteRunner {
     fun start(ctx: Context, req: NoteRequest): Boolean {
         if (_state.value.busy) return false
         val app = ctx.applicationContext
-        _state.value = RunState(busy = true, stepLabel = "Przygotowuję", progress = null, compressing = _state.value.compressing)
+        _state.value = RunState(busy = true, phases = phasesFor(req), compressing = _state.value.compressing)
         Native.resetCancel()
         hold(app)
         job = scope.launch {
@@ -85,7 +97,7 @@ object NoteRunner {
                 val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message ?: e.toString()
                 _state.update { it.copy(error = reason) }
             } finally {
-                _state.update { it.copy(busy = false, progress = null, stepLabel = "") }
+                _state.update { it.copy(busy = false) }
                 release(app)
             }
         }
@@ -99,6 +111,31 @@ object NoteRunner {
 
     fun clear() = _state.update { if (it.busy) it else RunState(compressing = it.compressing) }
 
+    /** The stages this request goes through; a live transcript skips decoding and Whisper. */
+    private fun phasesFor(req: NoteRequest): List<Phase> = buildList {
+        if (req.whisper != null || req.live == null) {
+            add(Phase("decode", "Dekodowanie nagrania"))
+            add(Phase("transcribe", "Transkrypcja"))
+        }
+        add(Phase("note", "Notatka (${req.lang.llm.label})"))
+    }
+
+    /** Marks [key] as the running stage, and every stage before it as done. */
+    private fun advance(key: String, progress: Float?, detail: String) = _state.update { s ->
+        val now = SystemClock.elapsedRealtime()
+        val idx = s.phases.indexOfFirst { it.key == key }
+        if (idx < 0) return@update s
+        s.copy(
+            phases = s.phases.mapIndexed { i, p ->
+                when {
+                    i < idx && !p.done -> p.copy(active = false, done = true, progress = 1f, endedAt = now, startedAt = p.startedAt.takeIf { it > 0 } ?: now)
+                    i == idx -> p.copy(active = true, progress = progress, detail = detail, startedAt = p.startedAt.takeIf { it > 0 } ?: now)
+                    else -> p
+                }
+            },
+        )
+    }
+
     private suspend fun make(ctx: Context, req: NoteRequest): NoteResult = withContext(Dispatchers.Default) {
         val lang = req.lang
         // Steps come from the pipeline's thread; ensureActive turns a cancel into an
@@ -109,25 +146,30 @@ object NoteRunner {
             ensureActive()
             val name = when (step) {
                 is Step.Decoding -> "decoding"
+                is Step.LoadingWhisper -> "loading whisper"
                 is Step.Transcribing -> "transcribing"
+                is Step.LoadingLlm -> "loading llm ${step.part}/${step.parts}"
+                is Step.ReadingPrompt -> "reading prompt ${step.part}/${step.parts}"
                 is Step.Writing -> "writing ${step.part}/${step.parts}"
             }
             if (name != lastStep) {
                 lastStep = name
                 Log.i(TAG, "step: $name")
             }
-            _state.update {
-                when (step) {
-                    is Step.Decoding -> it.copy(stepLabel = "Dekoduję audio", progress = step.fraction)
-                    is Step.Transcribing -> it.copy(
-                        stepLabel = "Transkrypcja (${lang.label})", progress = step.percent / 100f,
-                        liveText = step.transcript.takeLast(4000),
-                    )
-                    is Step.Writing -> it.copy(
-                        stepLabel = if (step.parts == 1) "Piszę notatkę (${lang.llm.label})"
-                        else "Piszę notatkę: część ${step.part} z ${step.parts}",
-                        progress = null, liveText = step.note,
-                    )
+            val llm = lang.llm.label
+            fun part(p: Int, n: Int) = if (n > 1) " · część $p z $n" else ""
+            when (step) {
+                is Step.Decoding -> advance("decode", step.fraction, "")
+                is Step.LoadingWhisper -> advance("transcribe", null, "Wczytuję model ${req.whisper?.label ?: ""}")
+                is Step.Transcribing -> {
+                    advance("transcribe", step.percent / 100f, "${step.percent}%")
+                    _state.update { it.copy(liveText = step.transcript.takeLast(4000)) }
+                }
+                is Step.LoadingLlm -> advance("note", step.percent / 100f, "Wczytuję model $llm${part(step.part, step.parts)}")
+                is Step.ReadingPrompt -> advance("note", step.percent / 100f, "Czytam transkrypcję ${step.percent}%${part(step.part, step.parts)}")
+                is Step.Writing -> {
+                    advance("note", null, "Piszę: ${step.tokens} tokenów${part(step.part, step.parts)}")
+                    _state.update { it.copy(liveText = step.note) }
                 }
             }
         }
