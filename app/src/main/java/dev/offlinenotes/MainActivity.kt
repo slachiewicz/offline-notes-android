@@ -8,11 +8,28 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,34 +37,69 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import dev.offlinenotes.ui.AppIcons
+import dev.offlinenotes.ui.AppTheme
+import dev.offlinenotes.ui.RecordRed
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -60,9 +112,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleShare(intent) // not again after a rotation
-        setContent { MaterialTheme { Screen() } }
+        setContent { AppTheme { Screen() } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,6 +142,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun importAudio() = pickAudio.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream"))
+
     private fun share(r: NoteResult) {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", r.file)
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -100,12 +155,19 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(send, "Udostępnij notatkę"))
     }
 
+    private fun copy(r: NoteResult) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note))
+        // Android 13+ shows its own confirmation.
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Skopiowano", Toast.LENGTH_SHORT).show()
+    }
+
     @Composable
     private fun Screen() {
         val ui by vm.ui.collectAsState()
         val rec by RecordingService.state.collectAsState()
         val live by LiveTranscriber.state.collectAsState()
         val run by NoteRunner.state.collectAsState()
+        var showSettings by remember { mutableStateOf(false) }
 
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
         // The language comes from the service: the view model may be a new one if the
@@ -120,120 +182,422 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Scaffold { pad ->
+        // Re-read on download so the "get models" hint disappears once they are here.
+        val modelsMissing = remember(ui.modelsVersion) {
+            Language.entries.none { it.llm.isReady(this) } ||
+                listOf(Models.whisperSmall, Models.whisperTurbo).none { it.isReady(this) }
+        }
+
+        Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
             Column(
-                Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text("Notatki offline", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Nagranie, transkrypcja i notatka zostają na telefonie. Internet jest potrzebny tylko do pobrania modeli.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Header(onSettings = { showSettings = true })
 
-                // Main actions
-                if (rec.recording) {
-                    val m = rec.seconds / 60; val s = rec.seconds % 60
-                    Text("● Nagrywam  %02d:%02d  (%s)".format(m, s, rec.lang?.label ?: ""))
-                    LinearProgressIndicator(progress = { rec.level.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
-                    Button(onClick = { RecordingService.stop(this@MainActivity) }, Modifier.fillMaxWidth()) { Text("Zatrzymaj i zrób notatkę") }
-                    if (live.active) LiveText(live)
-                } else if (rec.finishing) {
-                    Text("Kończę transkrypcję na żywo (w kolejce: ${live.queued})", style = MaterialTheme.typography.titleMedium)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    LiveText(live)
-                } else if (!run.busy) {
-                    Button(onClick = { startRecording() }, Modifier.fillMaxWidth().height(56.dp)) { Text("Nagraj spotkanie") }
-                    OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) }, Modifier.fillMaxWidth()) {
-                        Text("Importuj nagranie (np. z Plauda)")
+                val stage = when {
+                    rec.recording -> Stage.Recording
+                    rec.finishing -> Stage.Finishing
+                    run.busy -> Stage.Working
+                    else -> Stage.Idle
+                }
+                AnimatedContent(stage, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "stage") { s ->
+                    when (s) {
+                        Stage.Recording -> RecordingPanel(rec, live)
+                        Stage.Finishing -> FinishingPanel(live)
+                        Stage.Working -> WorkingPanel(run)
+                        Stage.Idle -> IdlePanel(ui, modelsMissing, onSettings = { showSettings = true })
                     }
-                    Option(ui.liveTranscription, vm::setLive, "Transkrypcja na żywo podczas nagrywania")
-                    Option(
-                        ui.accurateFinalPass, vm::setAccurateFinalPass,
-                        "Po spotkaniu popraw transkrypcję dokładnym modelem (dłużej)", enabled = ui.liveTranscription,
-                    )
-                    Option(ui.fastWhisper, vm::setFastWhisper, "Szybki model dla importowanych plików (więcej błędów)")
-                    Option(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po zrobieniu notatki (zostaje notatka i transkrypcja)")
                 }
 
-                ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                run.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                ui.error?.let { ErrorBanner(it) }
+                run.error?.let { ErrorBanner(it) }
+                run.result?.let { ResultCard(it) }
 
-                if (run.busy) {
-                    Text(run.stepLabel, style = MaterialTheme.typography.titleMedium)
-                    val p = run.progress
-                    if (p != null) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Możesz wygasić ekran: notatka powstaje dalej w tle.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = vm::cancel) { Text("Przerwij") }
-                    Card { Text(run.liveText, Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
-                }
-
-                run.result?.let { r ->
-                    r.warnings.forEach { Text("⚠ $it", color = MaterialTheme.colorScheme.error) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { share(r) }) { Text("Udostępnij") }
-                        OutlinedButton(onClick = {
-                            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note))
-                        }) { Text("Kopiuj") }
-                        TextButton(onClick = vm::clearResult) { Text("Zamknij") }
-                    }
-                    Card { SelectionContainer { Text(r.note, Modifier.padding(12.dp)) } }
-                    Text("Zapisano: ${r.file.name}", style = MaterialTheme.typography.bodySmall)
-                }
-
-                Spacer(Modifier.height(8.dp))
                 RecordingsSection(ui, rec, run.busy, run.result)
                 Spacer(Modifier.height(8.dp))
-                ModelsSection(ui)
             }
         }
 
-        if (ui.askLanguageFor != null) {
-            AlertDialog(
-                onDismissRequest = vm::dismissLanguage,
-                title = { Text("W jakim języku jest spotkanie?") },
-                text = {
-                    Text(
-                        "Polski: transkrypcja po polsku i notatka modelem Bielik.\n" +
-                            "English: English transcript and note by Gemma.",
-                    )
-                },
-                confirmButton = {
-                    Row {
-                        Language.entries.forEach { lang ->
-                            TextButton(onClick = {
-                                vm.languageChosen(lang) {
-                                    RecordingService.start(this@MainActivity, lang, vm.liveModel()?.file(this@MainActivity))
-                                }
-                            }) { Text(lang.label) }
-                        }
-                    }
-                },
-                dismissButton = { TextButton(onClick = vm::dismissLanguage) { Text("Anuluj") } },
+        if (ui.askLanguageFor != null) LanguageSheet(ui.askLanguageFor!!)
+        if (showSettings) SettingsSheet(ui, onDismiss = { showSettings = false })
+    }
+
+    private enum class Stage { Idle, Recording, Finishing, Working }
+
+    @Composable
+    private fun Header(onSettings: () -> Unit) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Notatki", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onSettings) { Icon(AppIcons.Tune, contentDescription = "Ustawienia i modele") }
+            }
+            Pill(
+                AppIcons.Lock, "Wszystko zostaje na telefonie",
+                MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer,
             )
         }
     }
 
     @Composable
-    private fun Option(checked: Boolean, onChange: (Boolean) -> Unit, label: String, enabled: Boolean = true) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = checked && enabled, onCheckedChange = onChange, enabled = enabled)
-            Text(label)
+    private fun Pill(icon: ImageVector?, text: String, bg: Color, fg: Color) {
+        Surface(color = bg, contentColor = fg, shape = CircleShape) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Icon(icon, null, Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(text, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+
+    /** A rounded panel in the surface colour; every stage of the main area sits in one. */
+    @Composable
+    private fun Panel(content: @Composable () -> Unit) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) { content() }
+        }
+    }
+
+    @Composable
+    private fun IdlePanel(ui: UiState, modelsMissing: Boolean, onSettings: () -> Unit) {
+        Panel {
+            // Breathing halo around the record button: the app is ready to listen.
+            val breathe by rememberInfiniteTransition(label = "halo").animateFloat(
+                1f, 1.12f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "halo",
+            )
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(top = 8.dp).size(132.dp)) {
+                Box(Modifier.size(112.dp).scale(breathe).clip(CircleShape).background(RecordRed.copy(alpha = 0.18f)))
+                Box(
+                    Modifier.size(88.dp).clip(CircleShape).background(RecordRed).clickable(onClickLabel = "Nagraj spotkanie") { startRecording() },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(AppIcons.Mic, contentDescription = "Nagraj spotkanie", tint = Color.White, modifier = Modifier.size(36.dp)) }
+            }
+            Text("Nagraj spotkanie", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Język wybierzesz przed startem",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FilledTonalButton(onClick = { importAudio() }, modifier = Modifier.fillMaxWidth()) {
+                Icon(AppIcons.Upload, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Importuj nagranie (np. z Plauda)")
+            }
+            FilterChip(
+                selected = ui.liveTranscription,
+                onClick = { vm.setLive(!ui.liveTranscription) },
+                label = { Text("Transkrypcja na żywo") },
+                leadingIcon = if (ui.liveTranscription) {
+                    { Icon(AppIcons.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
+                } else null,
+            )
+            if (modelsMissing) {
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Na początek pobierz modele (jednorazowo, potrzebny internet).",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onSettings) { Text("Modele") }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RecordingPanel(rec: RecState, live: LiveState) {
+        // A rolling history of input levels drawn as bars, newest on the right.
+        val levels = remember { mutableStateListOf<Float>().apply { repeat(BARS) { add(0f) } } }
+        LaunchedEffect(Unit) {
+            while (isActive) {
+                levels.removeAt(0)
+                levels.add(RecordingService.state.value.level.coerceIn(0f, 1f))
+                delay(120)
+            }
+        }
+        Panel {
+            Pill(
+                null, "●  Nagrywam · ${rec.lang?.name ?: ""}",
+                RecordRed.copy(alpha = 0.16f), RecordRed,
+            )
+            Text(
+                "%02d:%02d".format(rec.seconds / 60, rec.seconds % 60),
+                style = MaterialTheme.typography.displayMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            LevelBars(levels, MaterialTheme.colorScheme.tertiary)
+            if (live.active || live.text.isNotEmpty()) LiveText(live)
+            Button(
+                onClick = { RecordingService.stop(this@MainActivity) },
+                colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) {
+                Icon(AppIcons.Stop, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Zakończ i zrób notatkę")
+            }
+        }
+    }
+
+    @Composable
+    private fun LevelBars(levels: List<Float>, color: Color) {
+        Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+            val step = size.width / levels.size
+            val w = step * 0.55f
+            levels.forEachIndexed { i, l ->
+                // Square root lifts quiet speech so the bars move during a normal conversation.
+                val h = (size.height * (0.08f + 0.92f * kotlin.math.sqrt(l))).coerceAtMost(size.height)
+                drawRoundRect(
+                    color = color.copy(alpha = 0.35f + 0.65f * (i + 1) / levels.size),
+                    topLeft = Offset(i * step + (step - w) / 2, (size.height - h) / 2),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(w / 2, w / 2),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun FinishingPanel(live: LiveState) {
+        Panel {
+            CircularProgressIndicator()
+            Text("Kończę transkrypcję na żywo", style = MaterialTheme.typography.titleMedium)
+            if (live.queued > 0) {
+                Text("W kolejce: ${live.queued}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            LiveText(live)
+        }
+    }
+
+    @Composable
+    private fun WorkingPanel(run: RunState) {
+        Panel {
+            val p = run.progress
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(96.dp)) {
+                val shown by animateFloatAsState(p ?: 0f, label = "progress")
+                if (p != null) {
+                    CircularProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxSize(), strokeWidth = 6.dp)
+                    Text("${(100 * p).toInt()}%", style = MaterialTheme.typography.titleMedium)
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.fillMaxSize(), strokeWidth = 6.dp)
+                }
+            }
+            Text(run.stepLabel, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            Text(
+                "Możesz wygasić ekran: notatka powstaje dalej w tle.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (run.liveText.isNotBlank()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium) {
+                    Text(
+                        run.liveText.takeLast(1500), Modifier.fillMaxWidth().padding(12.dp),
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            OutlinedButton(onClick = vm::cancel) { Text("Przerwij") }
         }
     }
 
     @Composable
     private fun LiveText(live: LiveState) {
-        live.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        live.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (live.queued > 1) {
-            Text("Telefon nie nadąża: ${live.queued} fragmenty czekają, tekst dojdzie po spotkaniu", style = MaterialTheme.typography.bodySmall)
-        }
-        Card {
             Text(
-                live.text.takeLast(3000).ifEmpty { "Tekst pojawi się po pierwszej pauzie w mowie…" },
-                Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                "Telefon nie nadąża: ${live.queued} fragmenty czekają, tekst dojdzie po spotkaniu",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Na żywo", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    // Timestamps help when reviewing, not while listening: show the last words only.
+                    live.text.takeLast(600).lines().joinToString(" ") { it.substringAfter("] ") }.trim()
+                        .ifEmpty { "Tekst pojawi się po pierwszej pauzie w mowie…" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun ErrorBanner(text: String) {
+        Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer, shape = MaterialTheme.shapes.medium) {
+            Text(text, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    @Composable
+    private fun ResultCard(r: NoteResult) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.large, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Notatka gotowa", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { share(r) }) { Icon(AppIcons.Share, "Udostępnij") }
+                    IconButton(onClick = { copy(r) }) { Icon(AppIcons.Copy, "Kopiuj") }
+                    IconButton(onClick = vm::clearResult) { Icon(AppIcons.Close, "Zamknij") }
+                }
+                r.warnings.forEach {
+                    Pill(null, "⚠ $it", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                }
+                SelectionContainer { NoteText(r.note) }
+                Text("Zapisano: ${r.file.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    /**
+     * Just enough Markdown for the notes the models write: headings, bullets,
+     * bold, and tables shown as aligned monospace rows.
+     */
+    @Composable
+    private fun NoteText(md: String) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            md.lines().forEach { raw ->
+                val line = raw.trimEnd()
+                when {
+                    line.isBlank() -> Spacer(Modifier.height(4.dp))
+                    line.startsWith("#") -> Text(
+                        inline(line.trimStart('#').trim()),
+                        style = if (line.startsWith("# ")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    line.trimStart().startsWith("- ") || line.trimStart().startsWith("* ") -> Row {
+                        val indent = (line.length - line.trimStart().length).coerceAtMost(8)
+                        Text("•", Modifier.padding(start = (indent * 4).dp, end = 8.dp), color = MaterialTheme.colorScheme.tertiary)
+                        Text(inline(line.trimStart().drop(2)), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    line.startsWith("|") -> if (!line.all { it in "|-: " }) {
+                        Text(
+                            line.trim('|').split('|').joinToString("  ·  ") { it.trim() },
+                            style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    else -> Text(inline(line), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+
+    private fun inline(s: String): AnnotatedString = buildAnnotatedString {
+        // **bold** only; the parts alternate plain, bold, plain…
+        s.split("**").forEachIndexed { i, part ->
+            if (i % 2 == 1) withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(part) } else append(part)
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun LanguageSheet(src: Source) {
+        ModalBottomSheet(onDismissRequest = vm::dismissLanguage, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    if (src is Source.NewRecording) "W jakim języku jest spotkanie?" else "W jakim języku jest nagranie?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                LanguageCard(Language.PL, "Polski", "Transkrypcja po polsku · notatkę pisze Bielik 1.5B", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+                LanguageCard(Language.EN, "English", "English transcript · note by Gemma 3 1B", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
+            }
+        }
+    }
+
+    @Composable
+    private fun LanguageCard(lang: Language, title: String, detail: String, badge: Color, onBadge: Color) {
+        Surface(
+            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel()?.file(this)) } },
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(MaterialTheme.shapes.small).background(badge), contentAlignment = Alignment.Center) {
+                    Text(lang.name, color = onBadge, style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun SettingsSheet(ui: UiState, onDismiss: () -> Unit) {
+        ModalBottomSheet(onDismissRequest = onDismiss) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Transkrypcja", style = MaterialTheme.typography.titleMedium)
+                Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Szybki model small, tekst widać w trakcie spotkania")
+                Toggle(
+                    ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
+                    "Jeszcze raz modelem turbo; trwa dłużej", enabled = ui.liveTranscription,
+                )
+                Toggle(ui.fastWhisper, vm::setFastWhisper, "Szybki model dla importów", "Więcej błędów, ale kilka razy szybciej")
+                Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po notatce", "Zostają notatka i transkrypcja")
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+                Text("Modele", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Pobierane raz, potem działają bez internetu.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ModelsList(ui)
+            }
+        }
+    }
+
+    @Composable
+    private fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, title: String, detail: String, enabled: Boolean = true) {
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                val alpha = if (enabled) 1f else 0.5f
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
+            }
+            Switch(checked = checked && enabled, onCheckedChange = onChange, enabled = enabled)
+        }
+    }
+
+    @Composable
+    private fun ModelsList(ui: UiState) {
+        listOf(Models.whisperSmall, Models.whisperTurbo, Models.bielik, Models.gemma).forEach { m ->
+            val ready = remember(ui.modelsVersion) { m.isReady(this) }
+            val progress = ui.downloads[m.fileName]
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(m.label, style = MaterialTheme.typography.bodyLarge)
+                    Text("%.2f GB".format(m.sizeBytes / 1e9), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (progress != null) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().padding(top = 6.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                when {
+                    ready -> Pill(AppIcons.Check, "Gotowy", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                    progress != null -> Text("%d%%".format((100 * progress).toInt()), style = MaterialTheme.typography.labelLarge)
+                    else -> FilledTonalButton(onClick = { vm.download(m) }) {
+                        Icon(AppIcons.Download, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pobierz")
+                    }
+                }
+            }
         }
     }
 
@@ -251,47 +615,49 @@ class MainActivity : ComponentActivity() {
                 .sortedByDescending { it.name }
         }
         if (files.isEmpty()) return
-        Text("Nagrania", style = MaterialTheme.typography.titleMedium)
-        files.forEach { f ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text(f.nameWithoutExtension.replace('_', ' '))
-                    Text(
-                        "%s, %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (f.extension == "wav") " — bez notatki" else ""),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+        Column {
+            Text("Nagrania", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
+            files.forEach { f ->
+                val noNote = f.extension == "wav"
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(AppIcons.Wave, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(prettyName(f), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "%s · %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (noNote) " · bez notatki" else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (noNote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(enabled = !busy && !rec.recording, onClick = { vm.requestLanguage(Source.Existing(f)) }) {
+                        Icon(AppIcons.Notes, "Zrób notatkę")
+                    }
+                    IconButton(enabled = !busy, onClick = { toDelete = f }) { Icon(AppIcons.Delete, "Usuń") }
                 }
-                TextButton(enabled = !busy && !rec.recording, onClick = { vm.requestLanguage(Source.Existing(f)) }) { Text("Notatka") }
-                TextButton(enabled = !busy, onClick = { toDelete = f }) { Text("Usuń") }
             }
         }
         toDelete?.let { f ->
             AlertDialog(
                 onDismissRequest = { toDelete = null },
                 title = { Text("Usunąć nagranie?") },
-                text = { Text("${f.name} zostanie trwale usunięte z telefonu. Notatki zostają.") },
+                text = { Text("${prettyName(f)} zostanie trwale usunięte z telefonu. Notatki zostają.") },
                 confirmButton = { TextButton(onClick = { vm.deleteRecording(f); toDelete = null }) { Text("Usuń") } },
                 dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Anuluj") } },
             )
         }
     }
 
-    @Composable
-    private fun ModelsSection(ui: UiState) {
-        Text("Modele", style = MaterialTheme.typography.titleMedium)
-        listOf(Models.whisperSmall, Models.whisperTurbo, Models.bielik, Models.gemma).forEach { m ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text(m.label)
-                    Text("%.2f GB".format(m.sizeBytes / 1e9), style = MaterialTheme.typography.bodySmall)
-                    ui.downloads[m.fileName]?.let { f -> LinearProgressIndicator(progress = { f }, Modifier.fillMaxWidth()) }
-                }
-                when {
-                    m.isReady(this@MainActivity) -> Text("✓ gotowy")
-                    m.fileName in ui.downloads -> Text("%d%%".format((100 * (ui.downloads[m.fileName] ?: 0f)).toInt()))
-                    else -> TextButton(onClick = { vm.download(m) }) { Text("Pobierz") }
-                }
-            }
-        }
+    private companion object {
+        const val BARS = 32
+        private val fileStamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT)
+        private val shown = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.forLanguageTag("pl"))
+
+        /** "2026-12-08_104233.ogg" → "8 gru 2026, 10:42"; other names as they are. */
+        fun prettyName(f: File): String =
+            runCatching { shown.format(fileStamp.parse(f.nameWithoutExtension)!!) }.getOrElse { f.nameWithoutExtension }
     }
 }

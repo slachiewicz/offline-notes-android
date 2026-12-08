@@ -40,7 +40,7 @@ class ProcessingService : Service() {
         val n = Notification.Builder(this, CHANNEL)
             .setContentTitle("Tworzę notatkę")
             .setContentText("Transkrypcja i notatka powstają na telefonie")
-            .setSmallIcon(android.R.drawable.ic_menu_edit)
+            .setSmallIcon(R.drawable.ic_stat_wave)
             .setContentIntent(open)
             .setOngoing(true)
             .build()

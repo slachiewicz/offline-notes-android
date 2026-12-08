@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OfflineNotes" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0F1620</item>
+        <item name="android:colorAccent">#A9C7FF</item>
+    </style>
+</resources>

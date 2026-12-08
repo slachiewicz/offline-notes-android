@@ -96,7 +96,7 @@ class RecordingService : Service() {
         val n = Notification.Builder(this, CHANNEL)
             .setContentTitle("Nagrywam spotkanie")
             .setContentText("Nagranie zostaje na telefonie")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_stat_wave)
             .setContentIntent(open)
             .setOngoing(true)
             .build()
