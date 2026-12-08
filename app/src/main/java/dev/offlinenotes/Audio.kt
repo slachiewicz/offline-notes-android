@@ -184,3 +184,81 @@ class WavWriter(val file: File) : AutoCloseable {
         raf.close()
     }
 }
+
+/**
+ * Compresses a recorder WAV to Opus in OGG (about 11 MB per hour of speech at
+ * 24 kb/s, against 115 MB for the WAV). Falls back to AAC in M4A on a phone
+ * without an Opus encoder.
+ */
+object AudioCompressor {
+    fun compress(wav: File): File = try {
+        encode(wav, MediaFormat.MIMETYPE_AUDIO_OPUS, 24_000, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG, "ogg")
+    } catch (e: Exception) {
+        encode(wav, MediaFormat.MIMETYPE_AUDIO_AAC, 32_000, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4, "m4a")
+    }
+
+    private fun encode(wav: File, mime: String, bitrate: Int, container: Int, ext: String): File {
+        val out = File(wav.parentFile, wav.nameWithoutExtension + "." + ext)
+        val format = MediaFormat.createAudioFormat(mime, SAMPLE_RATE, 1).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            }
+        }
+        val codec = MediaCodec.createEncoderByType(mime)
+        var muxer: android.media.MediaMuxer? = null
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            muxer = android.media.MediaMuxer(out.path, container)
+            var track = -1
+            val info = MediaCodec.BufferInfo()
+            val input = java.io.BufferedInputStream(wav.inputStream())
+            input.skip(44) // WAV header written by WavWriter
+            var bytesRead = 0L
+            var inputDone = false
+            var outputDone = false
+            while (!outputDone) {
+                if (!inputDone) {
+                    val i = codec.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val buf = codec.getInputBuffer(i)!!
+                        val chunk = ByteArray(minOf(buf.capacity(), 4096) and 1.inv())
+                        val n = input.read(chunk)
+                        val ptsUs = bytesRead / 2 * 1_000_000L / SAMPLE_RATE
+                        if (n <= 0) {
+                            codec.queueInputBuffer(i, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            buf.clear(); buf.put(chunk, 0, n)
+                            codec.queueInputBuffer(i, 0, n, ptsUs, 0)
+                            bytesRead += n
+                        }
+                    }
+                }
+                val o = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        track = muxer.addTrack(codec.outputFormat); muxer.start()
+                    }
+                    o >= 0 -> {
+                        val data = codec.getOutputBuffer(o)!!
+                        val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (!isConfig && info.size > 0 && track >= 0) muxer.writeSampleData(track, data, info)
+                        codec.releaseOutputBuffer(o, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+            input.close()
+            muxer.stop()
+            return out
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        } finally {
+            codec.release()
+            muxer?.release()
+        }
+    }
+}

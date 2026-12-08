@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.CancellationException
 
 /** Audio waiting for the user to say which language the meeting was in. */
@@ -25,6 +26,7 @@ data class UiState(
     val fastWhisper: Boolean = false,       // small instead of turbo for files and non-live recordings
     val liveTranscription: Boolean = true,  // show text during the meeting (Whisper small)
     val accurateFinalPass: Boolean = false, // after a live recording, transcribe again with turbo
+    val deleteRecording: Boolean = false,   // drop the audio once the note exists, instead of compressing it
     val downloads: Map<String, Float> = emptyMap(), // file name -> fraction
     val busy: Boolean = false,
     val stepLabel: String = "",
@@ -46,6 +48,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setFastWhisper(v: Boolean) = _ui.update { it.copy(fastWhisper = v) }
     fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
     fun setAccurateFinalPass(v: Boolean) = _ui.update { it.copy(accurateFinalPass = v) }
+    fun setDeleteRecording(v: Boolean) = _ui.update { it.copy(deleteRecording = v) }
 
     /** Whisper model for live text during a recording, or null when live mode is off. */
     fun liveModel(): ModelFile? = if (_ui.value.liveTranscription) Models.whisperSmall else null
@@ -85,15 +88,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun recordingFinished(uri: Uri, live: LiveTranscript?) {
+    fun recordingFinished(wav: File, live: LiveTranscript?) {
         val lang = _ui.value.recordingLang ?: return
         _ui.update { it.copy(recordingLang = null) }
         val model = fileModel(Source.NewRecording)
-        if (live != null && model == null) process(null, lang, null, live) else process(uri, lang, model ?: Models.whisperTurbo)
+        if (live != null && model == null) {
+            process(null, lang, null, live, recording = wav)
+        } else {
+            process(Uri.fromFile(wav), lang, model ?: Models.whisperTurbo, recording = wav)
+        }
     }
 
     /** Either transcribes [uri] with [whisper], or writes the note straight from [live]. */
-    private fun process(uri: Uri?, lang: Language, whisper: ModelFile?, live: LiveTranscript? = null) {
+    private fun process(
+        uri: Uri?,
+        lang: Language,
+        whisper: ModelFile?,
+        live: LiveTranscript? = null,
+        recording: File? = null, // in-app WAV, compressed or deleted once the note exists
+    ) {
         job = viewModelScope.launch {
             _ui.update { it.copy(busy = true, result = null, error = null, liveText = "", stepLabel = "Dekoduję audio", progress = 0f) }
             try {
@@ -115,13 +128,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     val pipeline = NotePipeline(ctx)
-                    if (whisper == null && live != null) {
+                    val note = if (whisper == null && live != null) {
                         pipeline.fromTranscript(live.plain, live.timestamped, lang, onStep)
                     } else {
                         _ui.update { it.copy(stepLabel = "Dekoduję audio") }
                         val samples = AudioDecoder.decode(ctx, uri!!) { f -> _ui.update { it.copy(progress = f) } }
                         pipeline.run(samples, lang, whisper!!, onStep)
                     }
+                    note.copy(warnings = note.warnings + storeRecording(recording))
                 }
                 _ui.update { it.copy(result = result) }
             } catch (e: CancellationException) {
@@ -131,6 +145,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _ui.update { it.copy(busy = false, progress = null, stepLabel = "") }
             }
+        }
+    }
+
+    /**
+     * Only after the note is saved: a failed run keeps the WAV so it can be retried.
+     * Returns a warning when compression fails and the WAV is kept as is.
+     */
+    private fun storeRecording(wav: File?): List<String> {
+        if (wav == null || !wav.exists()) return emptyList()
+        if (_ui.value.deleteRecording) {
+            wav.delete()
+            return emptyList()
+        }
+        _ui.update { it.copy(stepLabel = "Kompresuję nagranie", progress = null) }
+        return try {
+            AudioCompressor.compress(wav)
+            wav.delete()
+            emptyList()
+        } catch (e: Exception) {
+            listOf("Nie udało się skompresować nagrania (${e.message}); zostaje plik WAV ${wav.name}")
         }
     }
 

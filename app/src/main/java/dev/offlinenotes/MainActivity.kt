@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(rec.recording, rec.finishing) {
             val f = rec.file
             if (!rec.recording && !rec.finishing && f != null && ui.recordingLang != null) {
-                vm.recordingFinished(Uri.fromFile(f), rec.live)
+                vm.recordingFinished(f, rec.live)
             }
         }
         LaunchedEffect(ui.busy || rec.recording) {
@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
                         "Po spotkaniu popraw transkrypcję dokładnym modelem (dłużej)", enabled = ui.liveTranscription,
                     )
                     Option(ui.fastWhisper, vm::setFastWhisper, "Szybki model dla importowanych plików (więcej błędów)")
+                    Option(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po zrobieniu notatki (zostaje notatka i transkrypcja)")
                 }
 
                 ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
