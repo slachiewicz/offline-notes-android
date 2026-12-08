@@ -30,6 +30,12 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     abstract val windowSec: Int
     abstract fun open(ctx: Context, lang: Language, threads: Int): Asr
 
+    /** Live transcription during a recording; chunked at pauses unless the model streams. */
+    open fun liveSink(ctx: Context, lang: Language): LiveSink = LiveTranscriber(ctx, this, lang)
+
+    /** False for a model that only does live text. */
+    open val forFiles = true
+
     class Whisper(val file: ModelFile) : SpeechModel(file.fileName, file.label, listOf(file)) {
         override val windowSec = 180
         override fun open(ctx: Context, lang: Language, threads: Int): Asr = WhisperAsr(file.file(ctx).path, lang, threads)
@@ -41,9 +47,22 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
         override fun open(ctx: Context, lang: Language, threads: Int): Asr = ParakeetAsr(ctx, threads)
     }
 
+    /**
+     * NVIDIA Nemotron 3.5 ASR Streaming: a true streaming model for live text,
+     * with the language forced. Weaker than Parakeet in Polish (NVIDIA's FLEURS
+     * WER 16.6% against 7.3%), so it is offered for live text only.
+     */
+    data object Nemotron : SpeechModel("nemotron-3.5-streaming", "Nemotron 3.5 Streaming (NVIDIA, na żywo)", Models.nemotronFiles) {
+        override val windowSec = 60
+        override val forFiles = false
+        override fun open(ctx: Context, lang: Language, threads: Int): Asr =
+            throw UnsupportedOperationException("Nemotron działa tylko na żywo")
+        override fun liveSink(ctx: Context, lang: Language): LiveSink = StreamingTranscriber(ctx, this, lang)
+    }
+
     companion object {
         val all: List<SpeechModel> by lazy {
-            listOf(Whisper(Models.whisperSmall), Whisper(Models.whisperTurbo), Parakeet)
+            listOf(Whisper(Models.whisperSmall), Whisper(Models.whisperTurbo), Parakeet, Nemotron)
         }
         fun byId(id: String?): SpeechModel? = all.firstOrNull { it.id == id }
     }

@@ -24,6 +24,12 @@ option in the settings, for live text and for files. It detects the language
 itself among 25 European ones, adds punctuation, and decodes a chunk in one
 encoder pass instead of word by word, so it is faster than Whisper.
 
+Nemotron 3.5 ASR Streaming (NVIDIA, int8 with 560 ms chunks, 0.68 GB) is a choice
+for live text only. It is a true streaming model: audio goes in as it is recorded
+and text comes out every 0.56 s, with the language forced to the one picked. Its
+Polish is weaker than Parakeet's (NVIDIA's FLEURS WER 16.6% against 7.3%), so
+"Dokładna transkrypcja po spotkaniu" with Parakeet is a good pairing.
+
 The note has three parts: a summary, the decisions, and a table of action items
 (who, what, by when). The model is told not to invent people, and the app
 checks the "who" column: a name that does not occur in the transcript is
@@ -131,6 +137,6 @@ The app is licensed under the [Apache License 2.0](LICENSE).
 The models are downloaded at first use and are not part of this repository. They
 come under their own terms: Bielik (SpeakLeash) under Apache 2.0, Gemma under the
 Gemma Terms of Use, Whisper (OpenAI) under MIT, and Parakeet (NVIDIA) under
-CC-BY-4.0. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx Apache 2.0.
+CC-BY-4.0, Nemotron (NVIDIA) under OpenMDW-1.1. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx Apache 2.0.
 
 Thanks to [SpeakLeash](https://speakleash.org) for the open Polish Bielik model.

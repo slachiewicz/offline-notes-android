@@ -53,6 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -714,22 +715,17 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text("Transkrypcja", style = MaterialTheme.typography.titleMedium)
-                Toggle(
-                    ui.parakeet, vm::setParakeet, "Parakeet (NVIDIA) zamiast Whisper",
-                    "Na żywo i dla plików; szybszy, z interpunkcją. Whisper zostaje jako zapas",
-                )
-                Toggle(
-                    ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania",
-                    if (ui.parakeet) "Tekst widać w trakcie spotkania" else "Szybki model small, tekst widać w trakcie spotkania",
-                )
-                Toggle(
-                    ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
-                    if (ui.parakeet) "Jeszcze raz całe nagranie, w dłuższych kawałkach" else "Jeszcze raz modelem turbo; trwa dłużej",
+                Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Tekst widać w trakcie spotkania")
+                ModelChoice(
+                    "Model na żywo", SpeechModel.all, ui.liveModelId, ui.modelsVersion, vm::setLiveModel,
                     enabled = ui.liveTranscription,
                 )
                 Toggle(
-                    ui.fastWhisper, vm::setFastWhisper, "Szybki Whisper dla importów", "Więcej błędów, ale kilka razy szybciej",
-                    enabled = !ui.parakeet,
+                    ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
+                    "Jeszcze raz całe nagranie modelem dla plików; trwa dłużej", enabled = ui.liveTranscription,
+                )
+                ModelChoice(
+                    "Model dla plików", SpeechModel.all.filter { it.forFiles }, ui.fileModelId, ui.modelsVersion, vm::setFileModel,
                 )
                 Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po notatce", "Zostają notatka i transkrypcja")
                 Spacer(Modifier.height(8.dp))
@@ -744,6 +740,32 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
                 TextButton(onClick = { shareReport() }) { Text("Wyślij raport diagnostyczny") }
+            }
+        }
+    }
+
+    /** Radio list of speech models; ones not downloaded yet say so, and the start of a job names them too. */
+    @Composable
+    private fun ModelChoice(
+        title: String, options: List<SpeechModel>, selected: String, modelsVersion: Int,
+        onPick: (SpeechModel) -> Unit, enabled: Boolean = true,
+    ) {
+        val alpha = if (enabled) 1f else 0.5f
+        Text(
+            title, style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha), modifier = Modifier.padding(top = 4.dp),
+        )
+        options.forEach { m ->
+            val ready = remember(modelsVersion) { m.isReady(this) }
+            Row(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(enabled = enabled) { onPick(m) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = m.id == selected, onClick = { onPick(m) }, enabled = enabled)
+                Text(
+                    m.label + if (ready) "" else " · nie pobrany", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+                )
             }
         }
     }

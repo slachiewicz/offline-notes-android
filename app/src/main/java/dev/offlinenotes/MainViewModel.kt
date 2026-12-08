@@ -20,10 +20,10 @@ sealed interface Source {
 
 data class UiState(
     val askLanguageFor: Source? = null,
-    val fastWhisper: Boolean = false,       // small instead of turbo for files and non-live recordings
-    val liveTranscription: Boolean = true,  // show text during the meeting (Whisper small)
-    val accurateFinalPass: Boolean = false, // after a live recording, transcribe again with turbo
-    val parakeet: Boolean = false,          // Parakeet instead of Whisper, live and for files
+    val liveTranscription: Boolean = true,  // show text during the meeting
+    val accurateFinalPass: Boolean = false, // after a live recording, transcribe the file again
+    val liveModelId: String = SpeechModel.Whisper(Models.whisperSmall).id, // see SpeechModel.all
+    val fileModelId: String = SpeechModel.Whisper(Models.whisperTurbo).id, // files, and the pass above
     val deleteRecording: Boolean = false,   // drop the audio once the note exists, instead of compressing it
     val downloads: Map<String, Float> = emptyMap(), // model id -> fraction
     val error: String? = null,
@@ -39,7 +39,14 @@ data class UiState(
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val prefs = app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
-    private val _ui = MutableStateFlow(UiState(parakeet = prefs.getBoolean("parakeet", false)))
+    private val _ui = MutableStateFlow(
+        UiState().let { d ->
+            d.copy(
+                liveModelId = prefs.getString("liveModel", null) ?: d.liveModelId,
+                fileModelId = prefs.getString("fileModel", null) ?: d.fileModelId,
+            )
+        },
+    )
     val ui: StateFlow<UiState> = _ui
 
     private val busyMessage = "Poczekaj na koniec nagrania i notatki, potem spróbuj ponownie"
@@ -51,31 +58,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else it.copy(askLanguageFor = src, error = null)
     }
     fun dismissLanguage() = _ui.update { it.copy(askLanguageFor = null) }
-    fun setFastWhisper(v: Boolean) = _ui.update { it.copy(fastWhisper = v) }
     fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
     fun setAccurateFinalPass(v: Boolean) = _ui.update { it.copy(accurateFinalPass = v) }
     fun setDeleteRecording(v: Boolean) = _ui.update { it.copy(deleteRecording = v) }
-    fun setParakeet(v: Boolean) {
-        prefs.edit().putBoolean("parakeet", v).apply()
-        _ui.update { it.copy(parakeet = v) }
+    /** The choices are kept across app starts, unlike the switches above. */
+    fun setLiveModel(m: SpeechModel) {
+        prefs.edit().putString("liveModel", m.id).apply()
+        _ui.update { it.copy(liveModelId = m.id) }
+    }
+    fun setFileModel(m: SpeechModel) {
+        prefs.edit().putString("fileModel", m.id).apply()
+        _ui.update { it.copy(fileModelId = m.id) }
     }
 
     /** Model for live text during a recording, or null when live mode is off. */
-    fun liveModel(): SpeechModel? = when {
-        !_ui.value.liveTranscription -> null
-        _ui.value.parakeet -> SpeechModel.Parakeet
-        else -> SpeechModel.Whisper(Models.whisperSmall)
-    }
+    fun liveModel(): SpeechModel? =
+        if (!_ui.value.liveTranscription) null
+        else SpeechModel.byId(_ui.value.liveModelId) ?: SpeechModel.Whisper(Models.whisperSmall)
 
     /** Model for transcribing a whole file, or null when the live transcript is used as is. */
     private fun fileModel(src: Source): SpeechModel? {
         val u = _ui.value
-        return when {
-            src is Source.NewRecording && u.liveTranscription && !u.accurateFinalPass -> null
-            u.parakeet -> SpeechModel.Parakeet
-            src is Source.NewRecording && u.liveTranscription -> SpeechModel.Whisper(Models.whisperTurbo)
-            else -> SpeechModel.Whisper(Models.whisper(u.fastWhisper))
-        }
+        if (src is Source.NewRecording && u.liveTranscription && !u.accurateFinalPass) return null
+        return SpeechModel.byId(u.fileModelId)?.takeIf { it.forFiles } ?: SpeechModel.Whisper(Models.whisperTurbo)
     }
 
     fun clearResult() {
@@ -120,7 +125,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             // No model chosen and no live text: the options were reset with a new view
             // model while a recording without live mode ran. Use a model that is here.
-            val speech = model ?: SpeechModel.all.reversed().firstOrNull { it.isReady(ctx) }
+            val speech = model ?: SpeechModel.all.filter { it.forFiles }.reversed().firstOrNull { it.isReady(ctx) }
                 ?: SpeechModel.Whisper(Models.whisperTurbo)
             startNote(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
         }

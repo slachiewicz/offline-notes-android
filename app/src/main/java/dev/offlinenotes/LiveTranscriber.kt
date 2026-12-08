@@ -21,8 +21,17 @@ data class LiveState(
     val partial: String = "",
 )
 
-/** Transcript finished by [LiveTranscriber.finish]. */
+/** Transcript finished by [LiveSink.finish]. */
 data class LiveTranscript(val plain: String, val timestamped: String)
+
+/** Takes the microphone stream during a recording and turns it into text; see [SpeechModel.liveSink]. */
+interface LiveSink {
+    /** Called from the recording thread; must not block it. */
+    fun feed(pcm: ShortArray, n: Int)
+
+    /** Transcribes what is left, stops, and returns the whole transcript. */
+    fun finish(): LiveTranscript
+}
 
 /**
  * Cuts the microphone stream into chunks at pauses in speech and transcribes
@@ -38,12 +47,13 @@ class LiveTranscriber(
     private val speech: SpeechModel,
     private val lang: Language,
     private val threads: Int = CpuInfo.threads,
-) {
+) : LiveSink {
     private val app = ctx.applicationContext
 
 
     companion object {
-        private val _state = MutableStateFlow(LiveState())
+        /** Shared by every [LiveSink], so the UI reads one place whichever model runs. */
+        internal val _state = MutableStateFlow(LiveState())
         val state: StateFlow<LiveState> = _state
 
         private const val FRAME = SAMPLE_RATE / 10   // 100 ms
@@ -148,7 +158,7 @@ class LiveTranscriber(
         }
     }
 
-    fun feed(pcm: ShortArray, n: Int) {
+    override fun feed(pcm: ShortArray, n: Int) {
         for (i in 0 until n) {
             val x = pcm[i] / 32768f
             if (bufLen < buf.size) buf[bufLen++] = x
@@ -194,7 +204,7 @@ class LiveTranscriber(
     }
 
     /** Transcribes what is left and waits for the queue to drain. */
-    fun finish(): LiveTranscript {
+    override fun finish(): LiveTranscript {
         if (bufLen > 0) cut()
         queue.put(poison)
         worker.join()

@@ -123,7 +123,7 @@ class RecordingService : Service() {
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:recording")
             .apply { acquire(12L * 60 * 60 * 1000) }
 
-        val live = liveModel?.let { LiveTranscriber(this, it, lang) }
+        val live = liveModel?.liveSink(this, lang)
 
         running = true
         _state.value = RecState(recording = true, file = file, lang = lang)
