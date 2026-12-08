@@ -40,8 +40,10 @@ object CrashReport {
     fun install(ctx: Context) {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
-            runCatching {
+            try {
                 javaFile(ctx).writeText("${stamp.format(Date())} wątek ${thread.name}\n${Log.getStackTraceString(e)}")
+            } catch (_: Throwable) {
+                // Nothing more to do while the process is dying.
             }
             previous?.uncaughtException(thread, e)
         }
