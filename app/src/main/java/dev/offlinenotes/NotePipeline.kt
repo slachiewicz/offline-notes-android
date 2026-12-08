@@ -74,7 +74,7 @@ class NotePipeline(private val ctx: Context) {
             val parts = splitText(plain, budget)
             try {
                 notes = parts.mapIndexed { i, part ->
-                    generate(lang, lang.notePrompt(part)) { onStep(Step.Writing(i + 1, parts.size, it)) }
+                    normalizeHeadings(generate(lang, lang.notePrompt(part)) { onStep(Step.Writing(i + 1, parts.size, it)) }, lang)
                 }
                 break
             } catch (e: IllegalArgumentException) {
@@ -94,7 +94,7 @@ class NotePipeline(private val ctx: Context) {
             }
             notes = groups.map { g ->
                 if (g.size == 1) g[0]
-                else generate(lang, lang.mergePrompt(g)) { onStep(Step.Writing(total, total, it)) }
+                else normalizeHeadings(generate(lang, lang.mergePrompt(g)) { onStep(Step.Writing(total, total, it)) }, lang)
             }
         }
         val note = notes[0]
@@ -159,8 +159,38 @@ class NotePipeline(private val ctx: Context) {
 
         private val placeholders = setOf(
             "mówca", "nieustalony", "nieustalona", "wszyscy", "zespół", "brak", "speaker", "unknown", "everyone",
-            "team", "kto", "who", "nobody",
+            "team", "kto", "who", "nobody", "none",
         )
+
+        /**
+         * A 1.5B model misspells its own headings ("## Zadnienia"), and the name
+         * check below looks for the exact one. Any heading line whose text is close
+         * to an expected heading (same first three letters, or at most two edits
+         * away) becomes that heading.
+         */
+        fun normalizeHeadings(note: String, lang: Language): String =
+            note.lines().joinToString("\n") { line ->
+                val m = Regex("^\\s*#{1,4}\\s*\\**([^*#]+?)\\**\\s*:?\\s*$").find(line) ?: return@joinToString line
+                val text = m.groupValues[1].trim().lowercase()
+                val hit = lang.headings.firstOrNull { h ->
+                    val e = h.lowercase()
+                    (text.length >= 3 && text.take(3) == e.take(3)) || editDistance(text, e) <= 2
+                }
+                if (hit != null) "## $hit" else line
+            }
+
+        private fun editDistance(a: String, b: String): Int {
+            var prev = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                val cur = IntArray(b.length + 1)
+                cur[0] = i
+                for (j in 1..b.length) {
+                    cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+                }
+                prev = cur
+            }
+            return prev[b.length]
+        }
 
         /**
          * The failure the original Bielik experiment hit: the model assigned a task
