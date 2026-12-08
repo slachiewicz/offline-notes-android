@@ -3,6 +3,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/*
+ * CPU target for the native code, chosen at build time:
+ *   default:            ARMv8.6 with i8mm and bf16 (Snapdragon 8 Gen 1 and newer, 2022+): fastest
+ *   -PcpuArch=portable: ARMv8.2 with dotprod and fp16, for phones from about 2018 on
+ * The app refuses to load the library on a phone without the features, instead of SIGILL.
+ */
+val cpuTargets = mapOf(
+    "modern" to ("armv8.6-a+dotprod+i8mm+bf16+fp16" to "asimddp,i8mm,bf16,fphp"),
+    "portable" to ("armv8.2-a+dotprod+fp16" to "asimddp,fphp"),
+)
+val cpuTarget = (findProperty("cpuArch") as String?) ?: "modern"
+val (cpuArch, cpuFeatures) = cpuTargets[cpuTarget] ?: error("cpuArch must be one of ${cpuTargets.keys}")
+
 android {
     namespace = "dev.offlinenotes"
     compileSdk {
@@ -18,6 +31,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "CPU_FEATURES", "\"$cpuFeatures\"")
+        buildConfigField("String", "CPU_TARGET", "\"$cpuTarget\"")
 
         ndk {
             // Phones only; the models are too heavy for 32-bit devices.
@@ -25,7 +40,7 @@ android {
         }
         externalNativeBuild {
             cmake {
-                arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared")
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared", "-DOFFLINENOTES_CPU_ARCH=$cpuArch")
                 cppFlags += "-std=c++17"
             }
         }
@@ -55,6 +70,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

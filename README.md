@@ -84,6 +84,18 @@ llama.cpp and whisper.cpp.
 ./gradlew assembleDebug
 ```
 
+The native code is built for one CPU generation. The default targets ARMv8.6
+with the int8 matrix (`i8mm`) and `bf16` instructions: Snapdragon 8 Gen 1,
+Tensor G2, Dimensity 9000 and newer. For older phones, build the portable
+variant (ARMv8.2 with `dotprod` and `fp16`, phones from about 2018 on):
+
+```bash
+./gradlew assembleDebug -PcpuArch=portable
+```
+
+On a phone without the instructions its build needs, the app shows a message
+instead of starting the models.
+
 Each push to `main` and each pull request builds a debug APK in GitHub Actions
 and attaches it to the run as an artifact.
 

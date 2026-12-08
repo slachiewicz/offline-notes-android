@@ -32,7 +32,7 @@ data class LiveTranscript(val plain: String, val timestamped: String)
  * [feed] is called from the recording thread; transcription runs on its own
  * thread so a slow chunk never drops audio (the WAV file is written regardless).
  */
-class LiveTranscriber(modelPath: String, private val lang: Language, private val threads: Int = 4) {
+class LiveTranscriber(modelPath: String, private val lang: Language, private val threads: Int = CpuInfo.threads) {
 
     companion object {
         private val _state = MutableStateFlow(LiveState())
@@ -80,8 +80,10 @@ class LiveTranscriber(modelPath: String, private val lang: Language, private val
     private val worker = thread(name = "live-whisper") {
         val handle = try {
             Native.whisperOpen(modelPath)
-        } catch (e: Exception) {
-            _state.update { it.copy(error = "Nie udało się wczytać modelu: ${e.message}") }
+        } catch (e: Throwable) {
+            // Throwable: an unsupported CPU fails in Native's initializer with an Error.
+            val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message
+            _state.update { it.copy(error = "Nie udało się wczytać modelu: $reason") }
             0L
         }
         try {

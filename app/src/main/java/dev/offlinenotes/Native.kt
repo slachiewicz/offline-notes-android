@@ -8,6 +8,14 @@ interface NativeListener {
 
 object Native {
     init {
+        // The library is built for one CPU generation (build property cpuArch); on an
+        // older phone its first vector instruction would kill the app with SIGILL.
+        if (CpuInfo.missing.isNotEmpty()) {
+            throw UnsupportedOperationException(
+                "Ta wersja aplikacji wymaga nowszego procesora (brak: ${CpuInfo.missing.joinToString()}). " +
+                    "Zbuduj ją z -PcpuArch=portable.",
+            )
+        }
         System.loadLibrary("offlinenotes")
     }
 

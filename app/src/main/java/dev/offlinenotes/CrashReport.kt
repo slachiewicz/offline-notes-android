@@ -87,6 +87,7 @@ object CrashReport {
         }.getOrNull()
         val soc = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE
         appendLine("CPU ${Runtime.getRuntime().availableProcessors()} rdzeni, $soc: ${features ?: "?"}")
+        appendLine("Build pod CPU: ${BuildConfig.CPU_TARGET} (${BuildConfig.CPU_FEATURES}), wątki ${CpuInfo.threads}")
         appendLine()
 
         if (Build.VERSION.SDK_INT >= 30) {

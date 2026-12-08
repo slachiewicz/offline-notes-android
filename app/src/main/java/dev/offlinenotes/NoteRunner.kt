@@ -82,7 +82,8 @@ object NoteRunner {
                 // Throwable, not Exception: a missing native library (UnsatisfiedLinkError) or
                 // OutOfMemoryError should end this note with a message, not kill the app.
                 Log.e(TAG, "note failed", e)
-                _state.update { it.copy(error = e.message ?: e.toString()) }
+                val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message ?: e.toString()
+                _state.update { it.copy(error = reason) }
             } finally {
                 _state.update { it.copy(busy = false, progress = null, stepLabel = "") }
                 release(app)
@@ -132,7 +133,7 @@ object NoteRunner {
         }
         Log.i(
             TAG, "note start: lang=$lang whisper=${req.whisper?.fileName} live=${req.live != null} " +
-                "audio=${req.audio} llm=${lang.llm.fileName}",
+                "audio=${req.audio} llm=${lang.llm.fileName} cpu=${BuildConfig.CPU_TARGET} threads=${CpuInfo.threads}",
         )
         val pipeline = NotePipeline(ctx)
         if (req.whisper == null && req.live != null) {

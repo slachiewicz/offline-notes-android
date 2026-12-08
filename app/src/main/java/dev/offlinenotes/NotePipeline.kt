@@ -28,7 +28,7 @@ data class NoteResult(val note: String, val transcript: String, val warnings: Li
  */
 class NotePipeline(private val ctx: Context) {
 
-    private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8).let { if (it >= 6) 4 else it / 2 + 1 }
+    private val threads = CpuInfo.threads
 
     /**
      * Decodes [audio] to a temporary PCM file, transcribes it in windows of a few
