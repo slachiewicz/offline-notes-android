@@ -1,0 +1,144 @@
+package dev.offlinenotes
+
+import android.content.Context
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Progress events the UI shows while a note is being made. */
+sealed interface Step {
+    data class Decoding(val fraction: Float) : Step
+    data class Transcribing(val percent: Int, val transcript: String) : Step
+    data class Writing(val part: Int, val parts: Int, val note: String) : Step
+}
+
+data class NoteResult(val note: String, val transcript: String, val warnings: List<String>, val file: File)
+
+/**
+ * Audio → transcript (Whisper, language fixed by the user) → note (Bielik for
+ * Polish, Gemma for English). Long transcripts are split into parts that fit
+ * the model's context, noted separately, then merged.
+ */
+class NotePipeline(private val ctx: Context) {
+
+    private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8).let { if (it >= 6) 4 else it / 2 + 1 }
+
+    fun run(samples: FloatArray, lang: Language, fastWhisper: Boolean, onStep: (Step) -> Unit): NoteResult {
+        val whisper = Models.whisper(fastWhisper)
+        check(whisper.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
+
+        // 1. Transcript, streamed segment by segment.
+        val live = StringBuilder()
+        var pct = 0
+        val plain = Native.transcribe(
+            whisper.file(ctx).path, samples, lang.whisperCode, threads,
+            object : NativeListener {
+                override fun onProgress(percent: Int) {
+                    pct = percent; onStep(Step.Transcribing(pct, live.toString()))
+                }
+                override fun onText(bytes: ByteArray) {
+                    live.append(String(bytes, Charsets.UTF_8)); onStep(Step.Transcribing(pct, live.toString()))
+                }
+            },
+        ).toString(Charsets.UTF_8).trim()
+        val timestamped = live.toString().trim()
+        check(plain.isNotBlank()) { "Transkrypcja jest pusta: nagranie jest ciche albo za krótkie" }
+
+        // 2. Note, part by part if needed.
+        var budget = 14_000 // characters per part; shrinks if the model says the prompt is too long
+        var note: String
+        while (true) {
+            val parts = splitText(plain, budget)
+            try {
+                val partNotes = parts.mapIndexed { i, part ->
+                    generate(lang, lang.notePrompt(part)) { onStep(Step.Writing(i + 1, parts.size, it)) }
+                }
+                note = if (partNotes.size == 1) {
+                    partNotes[0]
+                } else {
+                    generate(lang, lang.mergePrompt(partNotes)) { onStep(Step.Writing(parts.size, parts.size, it)) }
+                }
+                break
+            } catch (e: IllegalArgumentException) {
+                if (e.message?.startsWith("PROMPT_TOO_LONG") != true || budget < 2_000) throw e
+                budget = budget * 2 / 3
+            }
+        }
+
+        val warnings = unsupportedNames(note, plain, lang)
+        return NoteResult(note.trim(), timestamped, warnings, save(note, timestamped, warnings, lang))
+    }
+
+    private fun generate(lang: Language, prompt: String, onText: (String) -> Unit): String {
+        val sb = StringBuilder()
+        return Native.generate(
+            lang.llm.file(ctx).path,
+            lang.system.toByteArray(), prompt.toByteArray(),
+            lang.nCtx, 1024, threads,
+            object : NativeListener {
+                override fun onProgress(percent: Int) {}
+                override fun onText(bytes: ByteArray) {
+                    sb.append(String(bytes, Charsets.UTF_8)); onText(sb.toString())
+                }
+            },
+        ).toString(Charsets.UTF_8)
+    }
+
+    private fun save(note: String, transcript: String, warnings: List<String>, lang: Language): File {
+        val dir = File(ctx.filesDir, "notes").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.ROOT).format(Date())
+        val f = File(dir, "$stamp.md")
+        val heading = if (lang == Language.PL) "Transkrypcja" else "Transcript"
+        f.writeText(buildString {
+            append(note.trim()).append("\n\n")
+            if (warnings.isNotEmpty()) warnings.forEach { append("> ⚠ ").append(it).append('\n') }
+            append("\n## ").append(heading).append("\n\n").append(transcript).append('\n')
+        })
+        return f
+    }
+
+    companion object {
+        /** Splits on line boundaries into parts of at most [max] characters. */
+        fun splitText(text: String, max: Int): List<String> {
+            if (text.length <= max) return listOf(text)
+            val parts = mutableListOf<String>()
+            val cur = StringBuilder()
+            for (line in text.lineSequence()) {
+                if (cur.length + line.length + 1 > max && cur.isNotEmpty()) {
+                    parts.add(cur.toString()); cur.clear()
+                }
+                if (line.length > max) line.chunked(max).forEach { parts.add(it) } else cur.append(line).append('\n')
+            }
+            if (cur.isNotBlank()) parts.add(cur.toString())
+            return parts
+        }
+
+        private val placeholders = setOf(
+            "mówca", "nieustalony", "nieustalona", "wszyscy", "zespół", "brak", "speaker", "unknown", "everyone",
+            "team", "kto", "who", "nobody",
+        )
+
+        /**
+         * The failure the original Bielik experiment hit: the model assigned a task
+         * to "pan Marek", who never spoke. Every capitalised word in the Who column
+         * must occur in the transcript; the first four letters are compared so
+         * Polish case endings (Marek, Marka, Markowi) still match.
+         */
+        fun unsupportedNames(note: String, transcript: String, lang: Language): List<String> {
+            val t = transcript.lowercase()
+            val section = note.substringAfter(if (lang == Language.PL) "## Zadania" else "## Action items", "")
+            val rows = section.lineSequence().filter { it.trimStart().startsWith("|") && !it.contains("---") }.drop(1)
+            val bad = rows.mapNotNull { it.split('|').getOrNull(1)?.trim() }
+                .flatMap { cell -> Regex("\\p{Lu}\\p{Ll}+").findAll(cell).map { it.value } }
+                .filter { it.lowercase() !in placeholders && it.lowercase().take(4) !in t }
+                .distinct()
+                .toList()
+            if (bad.isEmpty()) return emptyList()
+            return listOf(
+                if (lang == Language.PL) "Tych osób nie ma w transkrypcji, sprawdź zadania: ${bad.joinToString()}"
+                else "These names are not in the transcript, check the action items: ${bad.joinToString()}",
+            )
+        }
+    }
+}
