@@ -16,14 +16,15 @@ import java.util.concurrent.CancellationException
 /** Audio waiting for the user to say which language the meeting was in. */
 sealed interface Source {
     data object NewRecording : Source
-    data class Recorded(val uri: Uri) : Source
     data class Imported(val uri: Uri) : Source
 }
 
 data class UiState(
     val askLanguageFor: Source? = null,
     val recordingLang: Language? = null,
-    val fastWhisper: Boolean = false,
+    val fastWhisper: Boolean = false,       // small instead of turbo for files and non-live recordings
+    val liveTranscription: Boolean = true,  // show text during the meeting (Whisper small)
+    val accurateFinalPass: Boolean = false, // after a live recording, transcribe again with turbo
     val downloads: Map<String, Float> = emptyMap(), // file name -> fraction
     val busy: Boolean = false,
     val stepLabel: String = "",
@@ -43,15 +44,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun requestLanguage(src: Source) = _ui.update { it.copy(askLanguageFor = src, error = null) }
     fun dismissLanguage() = _ui.update { it.copy(askLanguageFor = null) }
     fun setFastWhisper(v: Boolean) = _ui.update { it.copy(fastWhisper = v) }
+    fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
+    fun setAccurateFinalPass(v: Boolean) = _ui.update { it.copy(accurateFinalPass = v) }
+
+    /** Whisper model for live text during a recording, or null when live mode is off. */
+    fun liveModel(): ModelFile? = if (_ui.value.liveTranscription) Models.whisperSmall else null
+
+    /** Whisper model for transcribing a whole file, or null when the live transcript is used as is. */
+    private fun fileModel(src: Source): ModelFile? {
+        val u = _ui.value
+        return when {
+            src is Source.NewRecording && u.liveTranscription && !u.accurateFinalPass -> null
+            src is Source.NewRecording && u.liveTranscription -> Models.whisperTurbo
+            else -> Models.whisper(u.fastWhisper)
+        }
+    }
     fun clearResult() = _ui.update { it.copy(result = null, liveText = "", error = null) }
 
-    fun requiredModels(lang: Language) = listOf(Models.whisper(_ui.value.fastWhisper), lang.llm)
+    private fun requiredModels(src: Source, lang: Language) = listOfNotNull(
+        if (src is Source.NewRecording) liveModel() else null,
+        fileModel(src),
+        lang.llm,
+    ).distinct()
 
     /** Called from the language dialog: the user's choice decides both models. */
     fun languageChosen(lang: Language, startRecording: () -> Unit) {
         val src = _ui.value.askLanguageFor ?: return
         _ui.update { it.copy(askLanguageFor = null) }
-        val missing = requiredModels(lang).filterNot { it.isReady(ctx) }
+        val missing = requiredModels(src, lang).filterNot { it.isReady(ctx) }
         if (missing.isNotEmpty()) {
             _ui.update { it.copy(error = "Brakuje modeli: ${missing.joinToString { m -> m.label }}. Pobierz je poniżej.") }
             return
@@ -61,26 +81,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(recordingLang = lang) }
                 startRecording()
             }
-            is Source.Recorded -> process(src.uri, lang)
-            is Source.Imported -> process(src.uri, lang)
+            is Source.Imported -> process(src.uri, lang, Models.whisper(_ui.value.fastWhisper))
         }
     }
 
-    fun recordingFinished(uri: Uri) {
+    fun recordingFinished(uri: Uri, live: LiveTranscript?) {
         val lang = _ui.value.recordingLang ?: return
         _ui.update { it.copy(recordingLang = null) }
-        process(uri, lang)
+        val model = fileModel(Source.NewRecording)
+        if (live != null && model == null) process(null, lang, null, live) else process(uri, lang, model ?: Models.whisperTurbo)
     }
 
-    private fun process(uri: Uri, lang: Language) {
+    /** Either transcribes [uri] with [whisper], or writes the note straight from [live]. */
+    private fun process(uri: Uri?, lang: Language, whisper: ModelFile?, live: LiveTranscript? = null) {
         job = viewModelScope.launch {
             _ui.update { it.copy(busy = true, result = null, error = null, liveText = "", stepLabel = "Dekoduję audio", progress = 0f) }
             try {
                 val result = withContext(Dispatchers.Default) {
-                    val samples = AudioDecoder.decode(ctx, uri) { f ->
-                        _ui.update { it.copy(progress = f) }
-                    }
-                    NotePipeline(ctx).run(samples, lang, _ui.value.fastWhisper) { step ->
+                    val onStep: (Step) -> Unit = { step ->
                         _ui.update {
                             when (step) {
                                 is Step.Decoding -> it.copy(progress = step.fraction)
@@ -95,6 +113,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 )
                             }
                         }
+                    }
+                    val pipeline = NotePipeline(ctx)
+                    if (whisper == null && live != null) {
+                        pipeline.fromTranscript(live.plain, live.timestamped, lang, onStep)
+                    } else {
+                        _ui.update { it.copy(stepLabel = "Dekoduję audio") }
+                        val samples = AudioDecoder.decode(ctx, uri!!) { f -> _ui.update { it.copy(progress = f) } }
+                        pipeline.run(samples, lang, whisper!!, onStep)
                     }
                 }
                 _ui.update { it.copy(result = result) }

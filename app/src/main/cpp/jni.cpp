@@ -86,6 +86,14 @@ struct Listener {
 
 std::once_flag g_backend_once;
 
+// "[hh:mm:ss] " for a time in seconds.
+std::string stamp(int64_t t) {
+    char ts[32];
+    snprintf(ts, sizeof ts, "[%02lld:%02lld:%02lld] ", (long long) (t / 3600), (long long) (t / 60 % 60),
+             (long long) (t % 60));
+    return ts;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL
@@ -146,11 +154,7 @@ Java_dev_offlinenotes_Native_transcribe(JNIEnv *env, jobject, jstring jModel, jf
         const int n = whisper_full_n_segments(c);
         std::string chunk;
         for (int i = n - n_new; i < n; ++i) {
-            const int64_t t0 = whisper_full_get_segment_t0(c, i) / 100;  // centiseconds -> seconds
-            char ts[32];
-            snprintf(ts, sizeof ts, "[%02lld:%02lld:%02lld] ", (long long) (t0 / 3600), (long long) (t0 / 60 % 60),
-                     (long long) (t0 % 60));
-            chunk += ts;
+            chunk += stamp(whisper_full_get_segment_t0(c, i) / 100);  // centiseconds -> seconds
             chunk += whisper_full_get_segment_text(c, i);
             chunk += '\n';
         }
@@ -181,6 +185,69 @@ Java_dev_offlinenotes_Native_transcribe(JNIEnv *env, jobject, jstring jModel, jf
         out += '\n';
     }
     whisper_free(ctx);
+    return std_to_bytes(env, out);
+}
+
+// ---------------------------------------------------------------------------
+// Live transcription: one Whisper context kept open for the whole recording,
+// fed with short chunks cut at pauses in speech.
+// ---------------------------------------------------------------------------
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_offlinenotes_Native_whisperOpen(JNIEnv *env, jobject, jstring jModel) {
+    const std::string model = to_std(env, jModel);
+    whisper_context_params cparams = whisper_context_default_params();
+    cparams.use_gpu = false;
+    whisper_context *ctx = whisper_init_from_file_with_params(model.c_str(), cparams);
+    if (!ctx) throw_java(env, "java/lang/IllegalStateException", "Cannot load Whisper model: " + model);
+    return reinterpret_cast<jlong>(ctx);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_offlinenotes_Native_whisperClose(JNIEnv *, jobject, jlong handle) {
+    if (handle) whisper_free(reinterpret_cast<whisper_context *>(handle));
+}
+
+// Transcribes one chunk; returns lines stamped with absolute time
+// (offsetSec is where the chunk starts in the recording).
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jfloatArray jSamples, jstring jLang,
+                                          jint threads, jbyteArray jPrompt, jlong offsetSec) {
+    auto *ctx = reinterpret_cast<whisper_context *>(handle);
+    const std::string lang = to_std(env, jLang);
+    const std::string prompt = bytes_to_std(env, jPrompt);
+
+    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    p.n_threads = threads;
+    p.language = lang.c_str();
+    p.detect_language = false;
+    p.translate = false;
+    p.print_progress = false;
+    p.print_realtime = false;
+    p.print_timestamps = false;
+    p.print_special = false;
+    p.no_context = true;
+    p.suppress_blank = true;
+    p.suppress_nst = true;
+    // The tail of the text so far keeps names and spelling consistent across chunks.
+    p.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
+
+    jfloat *samples = env->GetFloatArrayElements(jSamples, nullptr);
+    const jsize n_samples = env->GetArrayLength(jSamples);
+    const int rc = whisper_full(ctx, p, samples, n_samples);
+    env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
+    if (rc != 0) {
+        throw_java(env, "java/lang/IllegalStateException", "whisper_full failed: " + std::to_string(rc));
+        return nullptr;
+    }
+
+    std::string out;
+    const int n = whisper_full_n_segments(ctx);
+    for (int i = 0; i < n; ++i) {
+        out += stamp(offsetSec + whisper_full_get_segment_t0(ctx, i) / 100);
+        out += whisper_full_get_segment_text(ctx, i);
+        out += '\n';
+    }
     return std_to_bytes(env, out);
 }
 

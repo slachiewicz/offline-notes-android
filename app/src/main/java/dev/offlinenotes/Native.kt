@@ -36,5 +36,20 @@ object Native {
 
     external fun cancel()
 
+    /** Opens a Whisper model for live use; returns a handle for [whisperChunk]. */
+    external fun whisperOpen(modelPath: String): Long
+
+    /** Transcribes one chunk; lines are stamped relative to the recording start. */
+    external fun whisperChunk(
+        handle: Long,
+        samples: FloatArray,
+        language: String,
+        threads: Int,
+        prompt: ByteArray,
+        offsetSec: Long,
+    ): ByteArray
+
+    external fun whisperClose(handle: Long)
+
     external fun systemInfo(): String
 }

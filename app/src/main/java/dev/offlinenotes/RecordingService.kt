@@ -24,7 +24,14 @@ import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-data class RecState(val recording: Boolean = false, val seconds: Int = 0, val level: Float = 0f, val file: File? = null)
+data class RecState(
+    val recording: Boolean = false,
+    val seconds: Int = 0,
+    val level: Float = 0f,
+    val file: File? = null,
+    val finishing: Boolean = false,     // stopped, live transcription still catching up
+    val live: LiveTranscript? = null,   // set when live mode was on
+)
 
 /**
  * Records 16 kHz mono WAV in a microphone foreground service, so a long
@@ -36,11 +43,18 @@ class RecordingService : Service() {
         private const val ACTION_START = "start"
         private const val ACTION_STOP = "stop"
         private const val CHANNEL = "recording"
+        private const val EXTRA_LANG = "lang"
+        private const val EXTRA_LIVE_MODEL = "liveModel"
 
         private val _state = MutableStateFlow(RecState())
         val state: StateFlow<RecState> = _state
 
-        fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, RecordingService::class.java).setAction(ACTION_START))
+        /** [liveModel] non-null turns on live transcription with that Whisper model. */
+        fun start(ctx: Context, lang: Language, liveModel: File?) = ctx.startForegroundService(
+            Intent(ctx, RecordingService::class.java).setAction(ACTION_START)
+                .putExtra(EXTRA_LANG, lang.name)
+                .putExtra(EXTRA_LIVE_MODEL, liveModel?.path),
+        )
         fun stop(ctx: Context) = ctx.startService(Intent(ctx, RecordingService::class.java).setAction(ACTION_STOP))
     }
 
@@ -51,14 +65,17 @@ class RecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> if (!running) begin()
+            ACTION_START -> if (!running) begin(
+                Language.valueOf(intent.getStringExtra(EXTRA_LANG) ?: Language.PL.name),
+                intent.getStringExtra(EXTRA_LIVE_MODEL),
+            )
             ACTION_STOP -> finish()
         }
         return START_NOT_STICKY
     }
 
     @SuppressLint("MissingPermission") // checked by the UI before starting
-    private fun begin() {
+    private fun begin(lang: Language, liveModel: String?) {
         check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Nagrywanie", NotificationManager.IMPORTANCE_LOW))
@@ -82,6 +99,8 @@ class RecordingService : Service() {
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SAMPLE_RATE),
         )
 
+        val live = liveModel?.let { LiveTranscriber(it, lang) }
+
         running = true
         _state.value = RecState(recording = true, file = file)
         worker = thread(name = "recorder") {
@@ -93,6 +112,7 @@ class RecordingService : Service() {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
                     wav.write(buf, n)
+                    live?.feed(buf, n)
                     samples += n
                     var peak = 0
                     for (i in 0 until n) peak = maxOf(peak, abs(buf[i].toInt()))
@@ -101,16 +121,20 @@ class RecordingService : Service() {
                 rec.stop()
                 rec.release()
             }
-            _state.value = RecState(recording = false, seconds = (samples / SAMPLE_RATE).toInt(), file = file)
+            val seconds = (samples / SAMPLE_RATE).toInt()
+            _state.value = RecState(recording = false, seconds = seconds, file = file, finishing = live != null)
+            // Draining the live queue can take a while if the phone fell behind; it
+            // happens here, off the main thread, and the service stops afterwards.
+            val transcript = live?.finish()
+            _state.value = RecState(recording = false, seconds = seconds, file = file, live = transcript)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
     }
 
     private fun finish() {
-        running = false
-        worker?.join()
+        running = false // the recorder thread finishes up and stops the service
         worker = null
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     override fun onDestroy() {

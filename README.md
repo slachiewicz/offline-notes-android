@@ -12,6 +12,20 @@ The user picks the meeting language before each recording or import:
 | Polski | Whisper large-v3-turbo (or small) | Bielik 1.5B v3 Instruct, Q5_K_M (1.14 GB) |
 | English | Whisper large-v3-turbo (or small) | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
+## Live transcription
+
+With live mode on (the default), the recording is cut at pauses in speech
+(chunks of 5 to 20 seconds) and each chunk goes to Whisper small while the
+meeting continues; text appears a few seconds after it is spoken. Near-silent
+chunks are skipped, because Whisper invents text for silence. When the meeting
+ends, the note is written from the live transcript, or, with "popraw
+transkrypcję", from a second pass over the whole recording with Whisper turbo.
+If the phone cannot keep up, chunks queue and the text catches up after the
+recording stops; the WAV file is always complete.
+
+A Plaud device cannot be a live source: it stores audio on the device and its
+SDK syncs finished files only. Use the phone microphone or a USB-C microphone.
+
 Native code: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 and
 [llama.cpp](https://github.com/ggml-org/llama.cpp) v1.1.1, fetched by CMake at
 build time and sharing one copy of ggml.

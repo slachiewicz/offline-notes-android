@@ -24,8 +24,7 @@ class NotePipeline(private val ctx: Context) {
 
     private val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8).let { if (it >= 6) 4 else it / 2 + 1 }
 
-    fun run(samples: FloatArray, lang: Language, fastWhisper: Boolean, onStep: (Step) -> Unit): NoteResult {
-        val whisper = Models.whisper(fastWhisper)
+    fun run(samples: FloatArray, lang: Language, whisper: ModelFile, onStep: (Step) -> Unit): NoteResult {
         check(whisper.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
 
         // 1. Transcript, streamed segment by segment.
@@ -43,7 +42,13 @@ class NotePipeline(private val ctx: Context) {
             },
         ).toString(Charsets.UTF_8).trim()
         val timestamped = live.toString().trim()
+        return fromTranscript(plain, timestamped, lang, onStep)
+    }
+
+    /** Writes the note from a transcript that already exists (live mode). */
+    fun fromTranscript(plain: String, timestamped: String, lang: Language, onStep: (Step) -> Unit): NoteResult {
         check(plain.isNotBlank()) { "Transkrypcja jest pusta: nagranie jest ciche albo za krótkie" }
+        check(lang.llm.isReady(ctx)) { "Najpierw pobierz model ${lang.llm.label}" }
 
         // 2. Note, part by part if needed.
         var budget = 14_000 // characters per part; shrinks if the model says the prompt is too long

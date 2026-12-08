@@ -101,11 +101,14 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val ui by vm.ui.collectAsState()
         val rec by RecordingService.state.collectAsState()
+        val live by LiveTranscriber.state.collectAsState()
 
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
-        LaunchedEffect(rec.recording) {
+        LaunchedEffect(rec.recording, rec.finishing) {
             val f = rec.file
-            if (!rec.recording && f != null && ui.recordingLang != null) vm.recordingFinished(Uri.fromFile(f))
+            if (!rec.recording && !rec.finishing && f != null && ui.recordingLang != null) {
+                vm.recordingFinished(Uri.fromFile(f), rec.live)
+            }
         }
         LaunchedEffect(ui.busy || rec.recording) {
             if (ui.busy || rec.recording) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -129,15 +132,22 @@ class MainActivity : ComponentActivity() {
                     Text("● Nagrywam  %02d:%02d  (%s)".format(m, s, ui.recordingLang?.label ?: ""))
                     LinearProgressIndicator(progress = { rec.level.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
                     Button(onClick = { RecordingService.stop(this@MainActivity) }, Modifier.fillMaxWidth()) { Text("Zatrzymaj i zrób notatkę") }
+                    if (live.active) LiveText(live)
+                } else if (rec.finishing) {
+                    Text("Kończę transkrypcję na żywo (w kolejce: ${live.queued})", style = MaterialTheme.typography.titleMedium)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LiveText(live)
                 } else if (!ui.busy) {
                     Button(onClick = { startRecording() }, Modifier.fillMaxWidth().height(56.dp)) { Text("Nagraj spotkanie") }
                     OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*")) }, Modifier.fillMaxWidth()) {
                         Text("Importuj nagranie (np. z Plauda)")
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = ui.fastWhisper, onCheckedChange = vm::setFastWhisper)
-                        Text("Szybka transkrypcja (mniejszy model, więcej błędów)")
-                    }
+                    Option(ui.liveTranscription, vm::setLive, "Transkrypcja na żywo podczas nagrywania")
+                    Option(
+                        ui.accurateFinalPass, vm::setAccurateFinalPass,
+                        "Po spotkaniu popraw transkrypcję dokładnym modelem (dłużej)", enabled = ui.liveTranscription,
+                    )
+                    Option(ui.fastWhisper, vm::setFastWhisper, "Szybki model dla importowanych plików (więcej błędów)")
                 }
 
                 ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -183,7 +193,9 @@ class MainActivity : ComponentActivity() {
                     Row {
                         Language.entries.forEach { lang ->
                             TextButton(onClick = {
-                                vm.languageChosen(lang) { RecordingService.start(this@MainActivity) }
+                                vm.languageChosen(lang) {
+                                    RecordingService.start(this@MainActivity, lang, vm.liveModel()?.file(this@MainActivity))
+                                }
                             }) { Text(lang.label) }
                         }
                     }
@@ -194,9 +206,31 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun Option(checked: Boolean, onChange: (Boolean) -> Unit, label: String, enabled: Boolean = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = checked && enabled, onCheckedChange = onChange, enabled = enabled)
+            Text(label)
+        }
+    }
+
+    @Composable
+    private fun LiveText(live: LiveState) {
+        live.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (live.queued > 1) {
+            Text("Telefon nie nadąża: ${live.queued} fragmenty czekają, tekst dojdzie po spotkaniu", style = MaterialTheme.typography.bodySmall)
+        }
+        Card {
+            Text(
+                live.text.takeLast(3000).ifEmpty { "Tekst pojawi się po pierwszej pauzie w mowie…" },
+                Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+
+    @Composable
     private fun ModelsSection(ui: UiState) {
         Text("Modele", style = MaterialTheme.typography.titleMedium)
-        listOf(Models.whisper(ui.fastWhisper), Models.bielik, Models.gemma).forEach { m ->
+        listOf(Models.whisperSmall, Models.whisperTurbo, Models.bielik, Models.gemma).forEach { m ->
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
                     Text(m.label)
