@@ -62,7 +62,7 @@ class LiveTranscriber(
         private const val PAUSE_FRAMES = 4           // 400 ms of quiet counts as a pause
         private const val PARTIAL_EVERY_FRAMES = 12  // tentative text every 1.2 s of speech
         private const val MIN_PARTIAL = SAMPLE_RATE  // ... once there is at least 1 s
-        private const val MIN_SPEECH_FRAMES = 5      // skip chunks with less speech than this
+        private const val MIN_SPEECH_FRAMES = 5      // skip chunks with fewer voiced frames than this
     }
 
     private class Chunk(val samples: FloatArray, val offsetSec: Long, val cutAt: Long = SystemClock.elapsedRealtime())
@@ -80,13 +80,8 @@ class LiveTranscriber(
     private var bufLen = 0
     private var bufStart = 0L       // sample index of buf[0] in the recording
     private var quietFrames = 0
-    private var speechFrames = 0
-    // Background level: the 10th percentile of frame loudness over the last 30 s.
-    // A running average drifts up during dense talk until speech counts as quiet;
-    // a low percentile stays on the pauses between words.
-    private val recentRms = FloatArray(300)
-    private var recentN = 0
-    private var recentPos = 0
+    private var voicedFrames = 0
+    private val levels = FrameLevels()
     private var frameAcc = 0.0
     private var frameN = 0
 
@@ -170,20 +165,12 @@ class LiveTranscriber(
     private fun endFrame() {
         val rms = sqrt(frameAcc / frameN).toFloat()
         frameAcc = 0.0; frameN = 0
-        recentRms[recentPos] = rms
-        recentPos = (recentPos + 1) % recentRms.size
-        if (recentN < recentRms.size) recentN++
-        val sorted = recentRms.copyOf(recentN).also { it.sort() }
-        val noiseFloor = sorted[recentN / 10]
-        val speech = rms > maxOf(0.006f, noiseFloor * 2.5f)
-        if (speech) {
-            speechFrames++; quietFrames = 0
-        } else {
-            quietFrames++
-        }
+        val f = levels.add(rms)
+        if (f.loud) quietFrames = 0 else quietFrames++
+        if (f.voiced) voicedFrames++
         if ((bufLen >= MIN_CHUNK && quietFrames >= PAUSE_FRAMES) || bufLen >= MAX_CHUNK) {
             cut()
-        } else if (speech && ++framesSincePartial >= PARTIAL_EVERY_FRAMES && bufLen >= MIN_PARTIAL && speechFrames >= MIN_SPEECH_FRAMES) {
+        } else if (f.loud && ++framesSincePartial >= PARTIAL_EVERY_FRAMES && bufLen >= MIN_PARTIAL && voicedFrames >= MIN_SPEECH_FRAMES) {
             framesSincePartial = 0
             partial.set(Chunk(buf.copyOf(bufLen), bufStart / SAMPLE_RATE))
         }
@@ -191,7 +178,7 @@ class LiveTranscriber(
 
     private fun cut() {
         // Whisper invents text ("Dziękuję za uwagę") for near-silent input, so silent chunks are dropped.
-        if (speechFrames >= MIN_SPEECH_FRAMES) {
+        if (voicedFrames >= MIN_SPEECH_FRAMES) {
             queue.put(Chunk(buf.copyOf(bufLen), bufStart / SAMPLE_RATE))
             _state.update { it.copy(queued = queue.size) }
         }
@@ -199,7 +186,7 @@ class LiveTranscriber(
         framesSincePartial = 0
         bufStart += bufLen
         bufLen = 0
-        speechFrames = 0
+        voicedFrames = 0
         quietFrames = 0
     }
 
@@ -210,5 +197,46 @@ class LiveTranscriber(
         worker.join()
         _state.update { it.copy(active = false, queued = 0, partial = "") }
         return LiveTranscript(plain.toString().trim(), stamped.toString().trim())
+    }
+}
+
+/** One 100 ms frame, judged against the background level of the last 30 s. */
+internal data class FrameLevel(
+    /** Loud enough to count as talk when looking for a pause to cut at. */
+    val loud: Boolean,
+    /** Above the background at all; a chunk with too few of these is dropped as silence. */
+    val voiced: Boolean,
+)
+
+/**
+ * Background level: the 10th percentile of frame loudness over the last 30 s.
+ * A running average drifts up during dense talk until speech counts as quiet;
+ * a low percentile stays on the pauses between words.
+ *
+ * In a meeting with no real silence the percentile is the level of speech
+ * itself, so most frames fall below the 2.5x pause bar. Dropping chunks on that
+ * bar threw away whole sentences (a recording of 2026-12-09 lost 10-16 s), so
+ * dropping uses the lower 1.5x bar: steady noise stays below it, speech does not.
+ */
+internal class FrameLevels {
+    private val recent = FloatArray(300)
+    private var n = 0
+    private var pos = 0
+
+    fun add(rms: Float): FrameLevel {
+        recent[pos] = rms
+        pos = (pos + 1) % recent.size
+        if (n < recent.size) n++
+        val floor = recent.copyOf(n).also { it.sort() }[n / 10]
+        return FrameLevel(
+            loud = rms > maxOf(MIN_RMS, floor * PAUSE_RATIO),
+            voiced = rms > maxOf(MIN_RMS, floor * VOICED_RATIO),
+        )
+    }
+
+    companion object {
+        const val MIN_RMS = 0.006f    // below this a frame is silence whatever the background
+        const val PAUSE_RATIO = 2.5f
+        const val VOICED_RATIO = 1.5f
     }
 }
