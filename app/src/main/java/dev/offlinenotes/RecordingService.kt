@@ -148,6 +148,7 @@ class RecordingService : Service() {
             }
             val seconds = (samples / SAMPLE_RATE).toInt()
             _state.value = RecState(recording = false, seconds = seconds, file = file, finishing = live != null, lang = lang)
+            NoteRunner.preloadLlm(this, lang) // ready by the time the live text is finished
             // Draining the live queue can take a while if the phone fell behind; it
             // happens here, off the main thread, and the service stops afterwards.
             val transcript = live?.finish()

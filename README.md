@@ -28,7 +28,8 @@ Nemotron 3.5 ASR Streaming (NVIDIA, int8 with 560 ms chunks, 0.68 GB) is a choic
 for live text only. It is a true streaming model: audio goes in as it is recorded
 and text comes out every 0.56 s, with the language forced to the one picked. Its
 Polish is weaker than Parakeet's (NVIDIA's FLEURS WER 16.6% against 7.3%), so
-"Dokładna transkrypcja po spotkaniu" with Parakeet is a good pairing.
+"Dokładna transkrypcja po spotkaniu" with Parakeet is a good pairing. The live
+model is chosen per language, so Polish can use Parakeet and English Nemotron.
 
 The note has three parts: a summary, the decisions, and a table of action items
 (who, what, by when). The model is told not to invent people, and the app
@@ -42,6 +43,10 @@ holds a wake lock too, so live transcription keeps up with the screen off.
 Android 15 and later stop such a service after six hours; the note is then
 cancelled and the recording kept.
 
+The note model is loaded in the background while the recording is transcribed
+(or, after a live recording, while its last chunks are), and stays loaded until
+the note is done, so a long meeting noted in parts loads it once.
+
 A file is transcribed in windows of about three minutes on one Whisper context.
 Each window ends at the quietest 100 ms in its last 10 seconds, so a cut rarely
 splits a word, and the end of the text so far is passed on as a prompt. The
@@ -51,12 +56,14 @@ length of the meeting does not matter.
 ## Live transcription
 
 With live mode on (the default), the recording is cut at pauses in speech
-(chunks of 5 to 20 seconds) and each chunk goes to Whisper small while the
-meeting continues; text appears after the pause that ends its chunk. Near-silent
-chunks are skipped, because Whisper invents text for silence. Silence is
-measured against the background level, taken as the 10th percentile of
-loudness over the last 30 seconds, so dense talk does not raise the bar until
-speech counts as quiet. The thresholds are not yet tuned on a device. When the meeting
+(chunks of 3 to 12 seconds) and each chunk goes to the live model (Whisper small
+or Parakeet) while the meeting continues; text appears after the pause that ends
+its chunk. Near-silent chunks are skipped, because Whisper invents text for
+silence. Both are measured against the background level, taken as the 10th
+percentile of loudness over the last 30 seconds: a pause is below 2.5 times that
+level, and a chunk is kept when at least five frames are above 1.5 times it. In
+a meeting with no real silence the background is speech itself, and the single
+2.5 bar dropped whole sentences. Nemotron gets the audio as it is, with no cuts. When the meeting
 ends, the note is written from the live transcript, or, with "popraw
 transkrypcję", from a second pass over the whole recording with Whisper turbo.
 If the phone cannot keep up, chunks queue and the text catches up after the

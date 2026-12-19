@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <cstring>
@@ -103,6 +104,33 @@ struct Listener {
 };
 
 std::once_flag g_backend_once;
+
+// The note model, kept loaded between generate() calls of one note job: a long
+// meeting is noted in parts and merged, and loading Bielik took about 6 s each
+// time. llmPreload() loads it while Whisper or Parakeet is still transcribing;
+// g_llm_mutex is held while loading, so generate() waits for a preload in
+// flight instead of loading a second copy. llmRelease() frees it after the job.
+std::mutex g_llm_mutex;
+llama_model *g_llm = nullptr;
+std::string g_llm_path;
+
+void free_llm_locked() {
+    if (g_llm) llama_model_free(g_llm);
+    g_llm = nullptr;
+    g_llm_path.clear();
+}
+
+llama_model *load_llm_locked(const std::string &path, llama_progress_callback cb, void *ud) {
+    if (g_llm && g_llm_path == path) return g_llm;
+    free_llm_locked();
+    llama_model_params mparams = llama_model_default_params();
+    mparams.n_gpu_layers = 0;
+    mparams.progress_callback = cb;
+    mparams.progress_callback_user_data = ud;
+    g_llm = llama_model_load_from_file(path.c_str(), mparams);
+    if (g_llm) g_llm_path = path;
+    return g_llm;
+}
 
 // "[hh:mm:ss] " for a time in seconds.
 std::string stamp(int64_t t) {
@@ -222,15 +250,13 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
     const std::string user = bytes_to_std(env, jUser);
     Listener listener(env, jListener);
 
-    llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;
-    // Loading runs on this thread, so the callback may call back into Kotlin.
-    mparams.progress_callback = [](float p, void *ud) {
+    // Held to the end: llmRelease() must not free the model while it is in use.
+    std::lock_guard<std::mutex> llm_lock(g_llm_mutex);
+    // Loading (unless preloaded) runs on this thread, so the callback may call back into Kotlin.
+    llama_model *model = load_llm_locked(model_path, [](float p, void *ud) {
         static_cast<const Listener *>(ud)->stage(Listener::LOADING, static_cast<int>(100 * p));
         return !g_cancel.load();
-    };
-    mparams.progress_callback_user_data = &listener;
-    llama_model *model = llama_model_load_from_file(model_path.c_str(), mparams);
+    }, &listener);
     if (!model) {
         throw_java(env, "java/lang/IllegalStateException", "Cannot load model: " + model_path);
         return nullptr;
@@ -249,7 +275,6 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         len = llama_chat_apply_template(tmpl, msgs, 2, true, buf.data(), (int32_t) buf.size());
     }
     if (len < 0) {
-        llama_model_free(model);
         throw_java(env, "java/lang/IllegalStateException", "Model has no supported chat template");
         return nullptr;
     }
@@ -263,7 +288,6 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
     const int n_ctx_train = llama_model_n_ctx_train(model);
     const int n_ctx = std::min<int>(nCtx, n_ctx_train > 0 ? n_ctx_train : nCtx);
     if (n_prompt + maxTokens > n_ctx) {
-        llama_model_free(model);
         // Kotlin catches this prefix and retries with a smaller transcript chunk.
         throw_java(env, "java/lang/IllegalArgumentException",
                    "PROMPT_TOO_LONG:" + std::to_string(n_prompt) + ":" + std::to_string(n_ctx));
@@ -280,7 +304,6 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
     cparams.abort_callback_data = nullptr;
     llama_context *ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
-        llama_model_free(model);
         throw_java(env, "java/lang/IllegalStateException", "Cannot create llama context");
         return nullptr;
     }
@@ -348,8 +371,7 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
 
     llama_batch_ext_free(batch);
     llama_sampler_free(smpl);
-    llama_free(ctx);
-    llama_model_free(model);
+    llama_free(ctx); // the model stays loaded for the next part; see llmRelease
 
     if (error == "cancelled") {
         throw_java(env, "java/util/concurrent/CancellationException", "Generation cancelled");
@@ -360,4 +382,24 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         return nullptr;
     }
     return std_to_bytes(env, out);
+}
+
+// Loads the note model ahead of generate(); returns the load time in ms, 0 when
+// it was already loaded, -1 when loading failed or was cancelled.
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_offlinenotes_Native_llmPreload(JNIEnv *env, jobject, jstring jModel) {
+    std::call_once(g_backend_once, [] { llama_backend_init(); });
+    const std::string path = to_std(env, jModel);
+    std::lock_guard<std::mutex> lock(g_llm_mutex);
+    if (g_llm && g_llm_path == path) return 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model *m = load_llm_locked(path, [](float, void *) { return !g_cancel.load(); }, nullptr);
+    if (!m) return -1;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_offlinenotes_Native_llmRelease(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_llm_mutex);
+    free_llm_locked();
 }

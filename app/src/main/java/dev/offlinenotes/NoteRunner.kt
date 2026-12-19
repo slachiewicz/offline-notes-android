@@ -82,6 +82,7 @@ object NoteRunner {
         Nerd.reset()
         Native.resetCancel()
         hold(app)
+        preloadLlm(app, req.lang) // overlaps decoding and transcription
         job = scope.launch {
             try {
                 val note = make(app, req)
@@ -98,11 +99,37 @@ object NoteRunner {
                 val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message ?: e.toString()
                 _state.update { it.copy(error = reason) }
             } finally {
+                try {
+                    Native.llmRelease() // 1 GB or so; kept only while the job needs it
+                } catch (_: Throwable) {
+                    // Native failed to load at all; there is nothing to free.
+                }
                 _state.update { it.copy(busy = false) }
                 release(app)
             }
         }
         return true
+    }
+
+    /**
+     * Starts loading [lang]'s note model in the background, so it is ready when the
+     * transcript is: loading Bielik took about 6 s of every note. Called when a job
+     * starts and when a recording stops (live text is still being finished then).
+     */
+    fun preloadLlm(ctx: Context, lang: Language) {
+        val m = lang.llm
+        if (!m.isReady(ctx)) return
+        val path = m.file(ctx).path
+        kotlin.concurrent.thread(name = "llm-preload", isDaemon = true) {
+            try {
+                val ms = Native.llmPreload(path)
+                Log.i(TAG, "llm preload ${m.fileName}: $ms ms")
+                if (ms > 0) Nerd.set("LLM: wczytany z wyprzedzeniem", "$ms ms")
+            } catch (e: Throwable) {
+                // Unsupported CPU or a missing library: generate() reports it properly later.
+                Log.w(TAG, "llm preload failed", e)
+            }
+        }
     }
 
     fun cancel() {

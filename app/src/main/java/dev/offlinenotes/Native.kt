@@ -44,6 +44,16 @@ object Native {
         listener: NativeListener,
     ): ByteArray
 
+    /**
+     * Loads the note model so a later [generate] with the same path skips loading.
+     * Blocks; run it off the main thread. Returns the load time in ms, 0 when it
+     * was loaded already, -1 when loading failed or was cancelled.
+     */
+    external fun llmPreload(modelPath: String): Long
+
+    /** Frees the model [llmPreload] or [generate] kept; waits for a load or generation in progress. */
+    external fun llmRelease()
+
     /** Makes the running and every later native call stop until [resetCancel]. */
     external fun cancel()
 
