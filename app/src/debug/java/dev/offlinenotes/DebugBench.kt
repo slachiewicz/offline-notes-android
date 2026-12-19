@@ -43,7 +43,16 @@ class DebugBench : BroadcastReceiver() {
             Native.resetCancel()
             Log.i(TAG, "bench: ${File(path).name}, ${transcript.length} chars, preload ${Native.llmPreload(path)} ms, ${variants.size} variants x $rounds")
             try {
-                repeat(rounds) { round -> variants.forEach { run(path, lang, transcript, maxTokens, it, round) } }
+                repeat(rounds) { round ->
+                    variants.forEach { v ->
+                        val out = run(path, lang, transcript, maxTokens, v, round)
+                        // --ez save true keeps each answer, to compare models by what they write.
+                        if (out != null && intent.getBooleanExtra("save", false)) {
+                            val dir = File(app.filesDir, "bench").apply { mkdirs() }
+                            File(dir, "${File(path).nameWithoutExtension}_${v.threadsBatch}_r$round.md").writeText(out)
+                        }
+                    }
+                }
             } finally {
                 Native.llmRelease()
                 Log.i(TAG, "bench: done")
@@ -51,12 +60,12 @@ class DebugBench : BroadcastReceiver() {
         }
     }
 
-    private fun run(path: String, lang: Language, transcript: String, maxTokens: Int, t: LlmTuning, round: Int) {
+    private fun run(path: String, lang: Language, transcript: String, maxTokens: Int, t: LlmTuning, round: Int): String? {
         val t0 = SystemClock.elapsedRealtime()
         var first = 0L
         var n = 0
         var promptTokens = 0
-        try {
+        val out = try {
             Native.generate(
                 path, lang.system.toByteArray(), lang.notePrompt(transcript).toByteArray(),
                 lang.nCtx, maxTokens, CpuInfo.threads, t.batch, t.ubatch, t.threadsBatch, t.flashAttn,
@@ -68,10 +77,10 @@ class DebugBench : BroadcastReceiver() {
                         if (n++ == 0) first = SystemClock.elapsedRealtime()
                     }
                 },
-            )
+            ).toString(Charsets.UTF_8)
         } catch (e: Throwable) {
             Log.w(TAG, "bench [$t] round $round failed", e)
-            return
+            return null
         }
         val end = SystemClock.elapsedRealtime()
         Log.i(
@@ -79,5 +88,6 @@ class DebugBench : BroadcastReceiver() {
                 first - t0, n - 1, end - first,
             ),
         )
+        return NotePipeline.normalizeHeadings(out, lang)
     }
 }
