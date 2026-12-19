@@ -12,7 +12,7 @@ The user picks the meeting language before each recording or import:
 
 | Language | Speech to text | Note model |
 |---|---|---|
-| Polski | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Bielik 1.5B v3 Instruct, Q5_K_M (1.14 GB) |
+| Polski | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Bielik 1.5B v3 Instruct, Q4_0 (0.91 GB) |
 | English | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
 Whisper runs with the chosen language forced, not detected. The Whisper files

@@ -49,12 +49,15 @@ object Models {
         sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         label = "Whisper small (szybki)",
     )
+    // Q4_0, not Q5_K_M: on a SM8850 (2026-12-19) it noted the same 2,043-token
+    // transcript in about 17 s against 32 s, and Q5_K_M's note there named Office
+    // 365 and SharePoint, which the meeting never mentioned.
     val bielik = ModelFile(
-        fileName = "Bielik-1.5B-v3.0-Instruct-Q5_K_M.gguf",
+        fileName = "Bielik-1.5B-v3.0-Instruct-Q4_0.gguf",
         repo = "second-state/Bielik-1.5B-v3.0-Instruct-GGUF",
         revision = "6c316d2be07dee472901150c3f3e9d4f725a4706",
-        sizeBytes = 1_137_800_672,
-        sha256 = "ab6ddbd18932ae34df487dc07532dba6fb5d4fac2cc1b66910e3565c556aec37",
+        sizeBytes = 914_404_832,
+        sha256 = "24caa4825d594d571c531f89d3d0d251c7d0b9a39804175779d6387475a14e67",
         label = "Bielik 1.5B v3 (polski)",
     )
     val gemma = ModelFile(
