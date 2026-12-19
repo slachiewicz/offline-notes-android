@@ -124,6 +124,8 @@ class RecordingService : Service() {
             .apply { acquire(12L * 60 * 60 * 1000) }
 
         val live = liveModel?.liveSink(this, lang)
+        // Ready when the recording stops; about 1 GB held during the recording.
+        NoteRunner.preloadLlm(this, lang)
 
         running = true
         _state.value = RecState(recording = true, file = file, lang = lang)
@@ -148,7 +150,7 @@ class RecordingService : Service() {
             }
             val seconds = (samples / SAMPLE_RATE).toInt()
             _state.value = RecState(recording = false, seconds = seconds, file = file, finishing = live != null, lang = lang)
-            NoteRunner.preloadLlm(this, lang) // ready by the time the live text is finished
+            NoteRunner.preloadLlm(this, lang) // no-op unless the load at the start failed
             // Draining the live queue can take a while if the phone fell behind; it
             // happens here, off the main thread, and the service stops afterwards.
             val transcript = live?.finish()
