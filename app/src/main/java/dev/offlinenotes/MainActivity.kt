@@ -687,7 +687,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LanguageCard(lang: Language, title: String, detail: String, badge: Color, onBadge: Color) {
         Surface(
-            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel()) } },
+            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel(lang)) } },
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -716,10 +716,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("Transkrypcja", style = MaterialTheme.typography.titleMedium)
                 Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Tekst widać w trakcie spotkania")
-                ModelChoice(
-                    "Model na żywo", SpeechModel.all, ui.liveModelId, ui.modelsVersion, vm::setLiveModel,
-                    enabled = ui.liveTranscription,
-                )
+                Language.entries.forEach { l ->
+                    ModelChoice(
+                        "Model na żywo: ${l.label}", SpeechModel.all, ui.liveModelIds.getValue(l), ui.modelsVersion,
+                        { m -> vm.setLiveModel(l, m) }, enabled = ui.liveTranscription,
+                    )
+                }
                 Toggle(
                     ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
                     "Jeszcze raz całe nagranie modelem dla plików; trwa dłużej", enabled = ui.liveTranscription,
