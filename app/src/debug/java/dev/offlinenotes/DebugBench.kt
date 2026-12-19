@@ -38,9 +38,10 @@ class DebugBench : BroadcastReceiver() {
             val transcript = note.readText().substringAfter("## Transkrypcja").substringAfter("## Transcript")
                 .lineSequence().map { it.substringAfter("] ").trim() }.filter { it.isNotEmpty() }
                 .joinToString("\n").take(chars)
-            val path = lang.llm.file(app).path
+            // --es model <file in files/models> benchmarks another GGUF than the language's own.
+            val path = intent.getStringExtra("model")?.let { File(File(app.filesDir, "models"), it).path } ?: lang.llm.file(app).path
             Native.resetCancel()
-            Log.i(TAG, "bench: ${transcript.length} chars, preload ${Native.llmPreload(path)} ms, ${variants.size} variants x $rounds")
+            Log.i(TAG, "bench: ${File(path).name}, ${transcript.length} chars, preload ${Native.llmPreload(path)} ms, ${variants.size} variants x $rounds")
             try {
                 repeat(rounds) { round -> variants.forEach { run(path, lang, transcript, maxTokens, it, round) } }
             } finally {

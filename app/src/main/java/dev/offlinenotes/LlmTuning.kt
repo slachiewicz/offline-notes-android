@@ -8,7 +8,12 @@ package dev.offlinenotes
 data class LlmTuning(
     val batch: Int = 512,
     val ubatch: Int = 512,
-    val threadsBatch: Int = CpuInfo.threads,
+    /**
+     * Every core: reading 2,043 tokens with Bielik Q5_K_M on a SM8850 (2026-12-19,
+     * two alternating rounds) took 14.7 s with 8 threads against 18.6-22.6 s with 6.
+     * Writing stays on the fast cores ([CpuInfo.threads]), where it was no slower.
+     */
+    val threadsBatch: Int = Runtime.getRuntime().availableProcessors(),
     /** llama_flash_attn_type: -1 auto, 0 off, 1 on. */
     val flashAttn: Int = -1,
 ) {
