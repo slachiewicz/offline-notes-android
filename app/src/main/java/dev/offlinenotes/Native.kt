@@ -41,6 +41,10 @@ object Native {
         nCtx: Int,
         maxTokens: Int,
         threads: Int,
+        nBatch: Int,
+        nUbatch: Int,
+        threadsBatch: Int,
+        flashAttn: Int,
         listener: NativeListener,
     ): ByteArray
 

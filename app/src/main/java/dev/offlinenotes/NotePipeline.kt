@@ -33,6 +33,7 @@ data class NoteResult(val note: String, val transcript: String, val warnings: Li
 class NotePipeline(private val ctx: Context) {
 
     private val threads = CpuInfo.threads
+    private val tuning = LlmTuning.current
 
     /**
      * Decodes [audio] to a temporary PCM file, transcribes it in windows of one to
@@ -152,7 +153,7 @@ class NotePipeline(private val ctx: Context) {
         val out = Native.generate(
             lang.llm.file(ctx).path,
             lang.system.toByteArray(), prompt.toByteArray(),
-            lang.nCtx, 1024, threads,
+            lang.nCtx, 1024, threads, tuning.batch, tuning.ubatch, tuning.threadsBatch, tuning.flashAttn,
             object : NativeListener {
                 override fun onStage(stage: Int, percent: Int) {
                     when (stage) {

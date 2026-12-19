@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only. DUMP is held by adb's shell, not by apps, so only a
+     developer at a connected computer can start the benchmark. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name=".DebugBench"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="dev.offlinenotes.BENCH_LLM" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

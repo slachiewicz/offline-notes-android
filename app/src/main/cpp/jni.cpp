@@ -242,7 +242,8 @@ Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jf
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyteArray jSystem, jbyteArray jUser,
-                                      jint nCtx, jint maxTokens, jint threads, jobject jListener) {
+                                      jint nCtx, jint maxTokens, jint threads, jint nBatch, jint nUbatch,
+                                      jint threadsBatch, jint flashAttn, jobject jListener) {
     std::call_once(g_backend_once, [] { llama_backend_init(); });
 
     const std::string model_path = to_std(env, jModel);
@@ -294,11 +295,14 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         return nullptr;
     }
 
+    const auto t_ctx = std::chrono::steady_clock::now();
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = n_ctx;
-    cparams.n_batch = 512;
+    cparams.n_batch = nBatch;
+    cparams.n_ubatch = std::min(nUbatch, nBatch);
     cparams.n_threads = threads;
-    cparams.n_threads_batch = threads;
+    cparams.n_threads_batch = threadsBatch;
+    cparams.flash_attn_type = static_cast<llama_flash_attn_type>(flashAttn);
     // Without this a cancel is only seen between batches of 512 prompt tokens.
     cparams.abort_callback = [](void *) { return g_cancel.load(); };
     cparams.abort_callback_data = nullptr;
@@ -316,6 +320,11 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
 
     llama_batch_ext *batch = llama_batch_ext_init(ctx);
     const int n_batch = (int) llama_n_batch(ctx);
+    const auto ms_since = [](std::chrono::steady_clock::time_point t) {
+        return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+    };
+    const long long ctx_ms = ms_since(t_ctx);
+    const auto t_prompt = std::chrono::steady_clock::now();
     listener.stage(Listener::PROMPT_TOKENS, n_prompt);
     listener.stage(Listener::CONTEXT, n_ctx);
 
@@ -339,6 +348,8 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         listener.stage(Listener::READING, 100 * (off + n) / n_prompt);
         if (g_cancel) error = "cancelled";
     }
+    LOGI("llm ctx %d in %lld ms, prompt %d tokens in %lld ms (batch %d, ubatch %d, threads %d/%d, fa %d)",
+         n_ctx, ctx_ms, n_prompt, ms_since(t_prompt), nBatch, (int) cparams.n_ubatch, threads, threadsBatch, flashAttn);
 
     std::string out;
     std::string pending;  // bytes not yet sent because they end mid-character
