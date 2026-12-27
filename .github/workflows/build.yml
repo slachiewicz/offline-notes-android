@@ -23,6 +23,14 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
+      # llama.cpp and whisper.cpp are pinned, so their objects rarely change.
+      - name: Install ccache
+        run: sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ hashFiles('app/build.gradle.kts', 'app/src/main/cpp/**') }}
+          restore-keys: ccache-
       # Without a fixed key every run signs with a fresh one, and Android refuses
       # to update an installed app signed with a different key.
       - name: Use the fixed debug signing key
@@ -36,7 +44,16 @@ jobs:
           mkdir -p ~/.android
           echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
       - name: Build debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          # Compare the NDK compiler by content: timestamps differ between runners.
+          CCACHE_COMPILERCHECK: content
+        run: |
+          ccache --zero-stats
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Show ccache hits
+        run: ccache --show-stats
       - uses: actions/upload-artifact@v7
         with:
           name: offline-notes-debug-apk
