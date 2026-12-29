@@ -59,7 +59,7 @@ private fun openTinyasr(ctx: Context, lang: Language): Long {
     return Native.tinyasrOpen(pack.file(ctx).path, Models.tinyasrVad.file(ctx).path, CpuInfo.primeThreads)
 }
 
-/** tinyasr on finished audio: full context and beam search. */
+/** tinyasr on finished audio, with full context. */
 internal class TinyasrAsr(ctx: Context, private val lang: Language) : Asr {
     private val handle = openTinyasr(ctx, lang)
 
