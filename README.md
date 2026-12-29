@@ -35,10 +35,14 @@ tinyasr (Telegram, int4) is a choice for live text and for files. Its two langua
 packs, Polish and English, are downloaded together (0.07 GB, against 0.67 GB for
 Parakeet). The language is forced to the one picked. On an Apple M1, on 150 Polish
 sentences read aloud (FLEURS), it made fewer errors than the Parakeet files used
-here (WER 10.0% against 14.3%). In English meetings its author reports more errors
-than Parakeet's (AMI, 27.7% against 18.3%). It can get large numbers wrong. Its
-live mode costs about 13 times the computation of its file mode; battery use on a
-phone is unmeasured.
+here (WER 10.5% against 14.3%). On a phone with a Snapdragon SM8850 it transcribed
+10 minutes of such sentences in 14 seconds, Parakeet in 34. In English meetings its
+author reports more errors than Parakeet's (AMI, 27.7% against 18.3%).
+
+It can leave out stretches of fast talk without a warning, up to about 50 words in
+a 51-minute Polish conversation, and it can get large numbers wrong. Live mode needs
+far more computation than file mode; its speed and battery use on a phone are
+unmeasured.
 
 The note has three parts: a summary, the decisions, and a table of action items
 (who, what, by when). The model is told not to invent people, and the app

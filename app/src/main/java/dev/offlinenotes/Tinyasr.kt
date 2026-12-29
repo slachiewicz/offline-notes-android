@@ -85,6 +85,7 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
     private var ended = false // the worker took the poison
 
     init {
+        Native.resetCancel() // a cancelled note job earlier must not abort this recording's model loads
         LiveTranscriber._state.value = LiveState(active = true)
         Nerd.reset()
     }

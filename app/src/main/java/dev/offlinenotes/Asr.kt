@@ -63,13 +63,15 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     /**
      * Telegram's tinyasr, with one small language pack for Polish and one for
      * English, both downloaded together. It streams live text and has a separate,
-     * more accurate pass for files; the language is forced in both.
+     * much faster pass for files; the language is forced in both. Either can
+     * leave out stretches of fast talk.
      */
     data object Tinyasr : SpeechModel(
         "tinyasr", "tinyasr (Telegram, mały i szybki)",
         listOf(Models.tinyasrPolish, Models.tinyasrEnglish, Models.tinyasrVad),
     ) {
-        // It cuts at pauses itself; the window only bounds the audio held in memory.
+        // It cuts at pauses itself. The window bounds the audio held in memory; a
+        // sentence that runs across its end is transcribed as two.
         override val windowSec = 180
         override fun open(ctx: Context, lang: Language, threads: Int): Asr = TinyasrAsr(ctx, lang)
         override fun liveSink(ctx: Context, lang: Language): LiveSink = TinyasrTranscriber(ctx, lang)

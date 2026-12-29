@@ -28,7 +28,7 @@ object CpuInfo {
     }
 
     /**
-     * Threads for tinyasr: only the fastest cluster. Its steps are short, and its
+     * Threads for tinyasr: the fastest cluster, but at least 2. Its steps are short, and its
      * author measured no gain past the 2 prime cores of a Snapdragon 8 Elite.
      */
     val primeThreads: Int by lazy {
