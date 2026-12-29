@@ -48,5 +48,7 @@ FetchContent_Declare(whisper
 FetchContent_MakeAvailable(llama)
 FetchContent_MakeAvailable(whisper)
 
-add_library(offlinenotes SHARED jni.cpp)
-target_link_libraries(offlinenotes PRIVATE llama whisper android log)
+include(tinyasr.cmake)
+
+add_library(offlinenotes SHARED jni.cpp tinyasr_jni.cpp)
+target_link_libraries(offlinenotes PRIVATE llama whisper tinyasr android log)

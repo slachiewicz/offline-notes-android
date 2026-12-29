@@ -87,5 +87,34 @@ object Native {
     /** Percent done of the [whisperChunk] call in progress, 0..100. */
     external fun whisperProgress(): Int
 
+    /**
+     * Opens a tinyasr language pack with its voice activity detector; returns a
+     * handle for [tinyasrFile] and [tinyasrLiveOpen].
+     */
+    external fun tinyasrOpen(asrPath: String, vadPath: String, threads: Int): Long
+
+    /** Close every live session of the handle first. */
+    external fun tinyasrClose(handle: Long)
+
+    /**
+     * Transcribes finished audio; returns a JSON array of words, see [TinyWord].
+     * Throws CancellationException after [cancel].
+     */
+    external fun tinyasrFile(handle: Long, samples: FloatArray, language: String): ByteArray
+
+    /** Percent done of the [tinyasrFile] call in progress, 0..100. */
+    external fun tinyasrProgress(): Int
+
+    /** Starts live recognition; returns a session, used from one thread at a time. */
+    external fun tinyasrLiveOpen(handle: Long, language: String): Long
+
+    /** Feeds audio of any length; returns a JSON array of events, see [TinyLiveText]. */
+    external fun tinyasrLivePush(session: Long, samples: FloatArray): ByteArray
+
+    /** Ends the audio; returns the last events, with everything final. */
+    external fun tinyasrLiveFinish(session: Long): ByteArray
+
+    external fun tinyasrLiveClose(session: Long)
+
     external fun systemInfo(): String
 }

@@ -9,6 +9,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 
 /**
  * A model file pinned to a Hugging Face commit and checked by SHA-256 after
@@ -23,13 +24,17 @@ data class ModelFile(
     val label: String,
     /** Subfolder of the models folder, for models made of several files with generic names. */
     val dir: String = "",
+    /** Path in the repository, when it differs from [fileName]. */
+    val remotePath: String = fileName,
+    /** Size once unpacked, for a gzip file; [sizeBytes] and [sha256] are of the download. */
+    val unpackedBytes: Long? = null,
 ) {
-    val url get() = "https://huggingface.co/$repo/resolve/$revision/$fileName"
+    val url get() = "https://huggingface.co/$repo/resolve/$revision/$remotePath"
     fun file(ctx: Context): File {
         val base = File(ctx.filesDir, "models")
         return File(if (dir.isEmpty()) base else File(base, dir), fileName)
     }
-    fun isReady(ctx: Context) = file(ctx).let { it.exists() && it.length() == sizeBytes }
+    fun isReady(ctx: Context) = file(ctx).let { it.exists() && it.length() == (unpackedBytes ?: sizeBytes) }
 }
 
 object Models {
@@ -107,9 +112,26 @@ object Models {
         )
     }
 
+    /** Telegram's tinyasr (Apache 2.0): two int4 language packs, and Silero VAD (MIT) which both use. */
+    val tinyasrPolish = tinyasr("pl-cs-sk.tzf", 31_813_763, 39_697_123, "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd")
+    val tinyasrEnglish = tinyasr("en-es-it-pt.tzf", 32_201_841, 36_923_569, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20")
+    val tinyasrVad = tinyasr("silero_vad.onnx", 1_936_861, 2_204_103, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13")
+
+    private fun tinyasr(name: String, sizeBytes: Long, unpackedBytes: Long, sha256: String) = ModelFile(
+        fileName = name,
+        repo = "TelegramMessenger/TinyASR",
+        revision = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        sizeBytes = sizeBytes,
+        sha256 = sha256,
+        label = "tinyasr ($name)",
+        dir = "tinyasr",
+        remotePath = "models/$name.gz",
+        unpackedBytes = unpackedBytes,
+    )
+
     /**
      * Downloads [m] unless it is already present, resuming a partial file, then
-     * verifies the hash. [onProgress] receives a fraction in 0..1.
+     * verifies the hash and unpacks a gzip file. [onProgress] receives a fraction in 0..1.
      */
     suspend fun download(ctx: Context, m: ModelFile, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
         val target = m.file(ctx)
@@ -141,8 +163,16 @@ object Models {
             part.delete()
             error("Niezgodna suma SHA-256 dla ${m.fileName}; plik usunięty, spróbuj ponownie")
         }
-        check(part.renameTo(target)) { "Nie udało się zapisać ${target.name}" }
+        val done = if (m.unpackedBytes == null) part else unpack(part, File(target.path + ".unpacked"), m.unpackedBytes)
+        check(done.renameTo(target)) { "Nie udało się zapisać ${target.name}" }
+        if (done != part) part.delete()
         onProgress(1f)
+    }
+
+    internal fun unpack(gz: File, out: File, expectedBytes: Long): File {
+        GZIPInputStream(gz.inputStream()).use { input -> out.outputStream().use { input.copyTo(it) } }
+        check(out.length() == expectedBytes) { "Nieoczekiwany rozmiar ${out.name} po rozpakowaniu" }
+        return out
     }
 
     private suspend fun fetch(m: ModelFile, part: File, resumeFrom: Long, onProgress: (Float) -> Unit) = coroutineScope {

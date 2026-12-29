@@ -60,9 +60,24 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
         override fun liveSink(ctx: Context, lang: Language): LiveSink = StreamingTranscriber(ctx, this, lang)
     }
 
+    /**
+     * Telegram's tinyasr, with one small language pack for Polish and one for
+     * English, both downloaded together. It streams live text and has a separate,
+     * more accurate pass for files; the language is forced in both.
+     */
+    data object Tinyasr : SpeechModel(
+        "tinyasr", "tinyasr (Telegram, mały i szybki)",
+        listOf(Models.tinyasrPolish, Models.tinyasrEnglish, Models.tinyasrVad),
+    ) {
+        // It cuts at pauses itself; the window only bounds the audio held in memory.
+        override val windowSec = 180
+        override fun open(ctx: Context, lang: Language, threads: Int): Asr = TinyasrAsr(ctx, lang)
+        override fun liveSink(ctx: Context, lang: Language): LiveSink = TinyasrTranscriber(ctx, lang)
+    }
+
     companion object {
         val all: List<SpeechModel> by lazy {
-            listOf(Whisper(Models.whisperSmall), Whisper(Models.whisperTurbo), Parakeet, Nemotron)
+            listOf(Whisper(Models.whisperSmall), Whisper(Models.whisperTurbo), Tinyasr, Parakeet, Nemotron)
         }
         fun byId(id: String?): SpeechModel? = all.firstOrNull { it.id == id }
     }

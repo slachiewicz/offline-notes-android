@@ -12,8 +12,8 @@ The user picks the meeting language before each recording or import:
 
 | Language | Speech to text | Note model |
 |---|---|---|
-| Polski | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Bielik 1.5B v3 Instruct, Q4_0 (0.91 GB) |
-| English | Whisper large-v3-turbo (or small), or Parakeet TDT 0.6B v3 | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
+| Polski | Whisper large-v3-turbo (or small), Parakeet TDT 0.6B v3, or tinyasr | Bielik 1.5B v3 Instruct, Q4_0 (0.91 GB) |
+| English | Whisper large-v3-turbo (or small), Parakeet TDT 0.6B v3, or tinyasr | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
 Whisper runs with the chosen language forced, not detected. The Whisper files
 are large-v3-turbo Q5_0 (0.57 GB) and small Q5_1 (0.19 GB). A run needs only the
@@ -30,6 +30,15 @@ and text comes out every 0.56 s, with the language forced to the one picked. Its
 Polish is weaker than Parakeet's (NVIDIA's FLEURS WER 16.6% against 7.3%), so
 "Dokładna transkrypcja po spotkaniu" with Parakeet is a good pairing. The live
 model is chosen per language, so Polish can use Parakeet and English Nemotron.
+
+tinyasr (Telegram, int4) is a choice for live text and for files. Its two language
+packs, Polish and English, are downloaded together (0.07 GB, against 0.67 GB for
+Parakeet). The language is forced to the one picked. On an Apple M1, on 150 Polish
+sentences read aloud (FLEURS), it made fewer errors than the Parakeet files used
+here (WER 10.0% against 14.3%). In English meetings its author reports more errors
+than Parakeet's (AMI, 27.7% against 18.3%). It can get large numbers wrong. Its
+live mode costs about 13 times the computation of its file mode; battery use on a
+phone is unmeasured.
 
 The note has three parts: a summary, the decisions, and a table of action items
 (who, what, by when). The model is told not to invent people, and the app
@@ -63,7 +72,7 @@ silence. Both are measured against the background level, taken as the 10th
 percentile of loudness over the last 30 seconds: a pause is below 2.5 times that
 level, and a chunk is kept when at least five frames are above 1.5 times it. In
 a meeting with no real silence the background is speech itself, and the single
-2.5 bar dropped whole sentences. Nemotron gets the audio as it is, with no cuts. When the meeting
+2.5 bar dropped whole sentences. Nemotron and tinyasr get the audio as it is, with no cuts. When the meeting
 ends, the note is written from the live transcript, or, with "popraw
 transkrypcję", from a second pass over the whole recording with Whisper turbo.
 If the phone cannot keep up, chunks queue and the text catches up after the
@@ -90,6 +99,7 @@ Native code: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 and
 [llama.cpp](https://github.com/ggml-org/llama.cpp) v1.1.1, fetched by CMake at
 build time and sharing one copy of ggml. Parakeet runs on
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v2.0.3 (ONNX Runtime), from JitPack.
+[tinyasr](https://github.com/dkaraush/tinyasr) is pinned to a commit and built with cargo.
 
 ## Build
 
@@ -97,7 +107,15 @@ The app runs on Android 10 or later (API 29), on arm64 phones only.
 
 Needs JDK 17 or later and the Android SDK; the Android Gradle plugin installs
 the NDK and CMake 3.31.6 on first build. The first build also downloads
-llama.cpp and whisper.cpp.
+llama.cpp, whisper.cpp and tinyasr.
+
+tinyasr is written in Rust, so the build also needs
+[rustup](https://rustup.rs) with the Android target (Homebrew's `rust` has no
+Android target):
+
+```bash
+rustup target add aarch64-linux-android
+```
 
 ```bash
 ./gradlew assembleDebug
@@ -144,6 +162,7 @@ The app is licensed under the [Apache License 2.0](LICENSE).
 The models are downloaded at first use and are not part of this repository. They
 come under their own terms: Bielik (SpeakLeash) under Apache 2.0, Gemma under the
 Gemma Terms of Use, Whisper (OpenAI) under MIT, and Parakeet (NVIDIA) under
-CC-BY-4.0, Nemotron (NVIDIA) under OpenMDW-1.1. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx Apache 2.0.
+CC-BY-4.0, Nemotron (NVIDIA) under OpenMDW-1.1, tinyasr (Telegram) under Apache 2.0
+with Silero VAD under MIT. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx and tinyasr Apache 2.0.
 
 Thanks to [SpeakLeash](https://speakleash.org) for the open Polish Bielik model.
