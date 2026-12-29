@@ -23,6 +23,9 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
+      # tinyasr is a Rust library; the runner image brings rustup and a stable toolchain.
+      - name: Add the Android target for Rust
+        run: rustup target add aarch64-linux-android
       # llama.cpp and whisper.cpp are pinned, so their objects rarely change.
       - name: Install ccache
         run: sudo apt-get install -y --no-install-recommends ccache

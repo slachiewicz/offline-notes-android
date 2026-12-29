@@ -22,11 +22,23 @@ object CpuInfo {
      * memory bandwidth on a phone without speeding anything up.
      */
     val threads: Int by lazy {
-        val freqs = (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { i ->
-            runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
-        }
         val fast = if (freqs.isEmpty()) Runtime.getRuntime().availableProcessors() / 2
         else freqs.count { it >= freqs.max() * 7 / 10 }
         fast.coerceIn(2, 6)
+    }
+
+    /**
+     * Threads for tinyasr: only the fastest cluster. Its steps are short, and its
+     * author measured no gain past the 2 prime cores of a Snapdragon 8 Elite.
+     */
+    val primeThreads: Int by lazy {
+        if (freqs.isEmpty()) 2 else freqs.count { it >= freqs.max() * 9 / 10 }.coerceIn(2, 4)
+    }
+
+    /** Top frequency of each core, in kHz. */
+    private val freqs: List<Long> by lazy {
+        (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { i ->
+            runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
+        }
     }
 }

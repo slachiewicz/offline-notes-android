@@ -98,5 +98,7 @@ dependencies {
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    // Android's org.json is a stub in unit tests; tinyasr's results are JSON.
+    testImplementation("org.json:json:20261213")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
