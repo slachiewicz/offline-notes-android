@@ -17,8 +17,11 @@ namespace {
 // Percent of the current tinyasrFile call.
 std::atomic<int> g_progress{0};
 
-// 0: tinyasr's default beam width (4).
-constexpr uint32_t BEAM = 0;
+// Greedy, not tinyasr's default beam of 4, which drops whole stretches of fast talk
+// (https://github.com/dkaraush/tinyasr/issues/91): against another transcript of a
+// 51-minute Polish conversation the beam missed 17 runs of 8 or more words, the
+// longest 76; greedy missed 6. On read sentences greedy costs 0.5 points of WER.
+constexpr uint32_t BEAM = 1;
 
 std::vector<float> to_floats(JNIEnv *env, jfloatArray a) {
     std::vector<float> out(static_cast<size_t>(env->GetArrayLength(a)));
