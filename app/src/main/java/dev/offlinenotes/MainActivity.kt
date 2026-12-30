@@ -273,9 +273,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 SavedSection(run) {
-                    // The text opens above the list; one already open only needs the scroll.
-                    if (run.result?.file == it.file) scope.launch { scroll.animateScrollTo(cardTop) } else opening = it.file
-                    vm.open(it)
+                    // The text opens above the list. One already open is not read again: that would
+                    // clear an error banner above it and move the text away from the scroll target.
+                    if (run.result?.file == it.file) {
+                        scope.launch { scroll.animateScrollTo(cardTop) }
+                    } else {
+                        opening = it.file
+                        vm.open(it)
+                    }
                 }
                 RecordingsSection(ui, rec, run.busy, run.result, run.compressing)
                 Spacer(Modifier.height(8.dp))
