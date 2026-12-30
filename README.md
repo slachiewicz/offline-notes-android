@@ -69,6 +69,10 @@ splits a word, and Whisper gets the end of the text so far as a prompt. The
 decoded audio goes to a temporary file (115 MB per hour), not to memory, so the
 length of the meeting does not matter.
 
+The app has no list of saved texts yet: a transcript or note can be read, shared
+or turned into a note only while its card is on screen. After that, a recording
+that was kept can be transcribed again.
+
 ## Live transcription
 
 With live mode on (the default), tinyasr or Nemotron gets the audio as it is
@@ -152,7 +156,7 @@ The app has the INTERNET permission only to download models from Hugging Face.
 Each model file is pinned to a commit and checked against its SHA-256 before
 use.
 Recordings, transcripts and notes stay in the app's private storage and leave
-the phone only when you share a note yourself.
+the phone only when you share a transcript or a note yourself.
 
 ## Licence
 

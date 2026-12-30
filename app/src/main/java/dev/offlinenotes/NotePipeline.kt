@@ -123,11 +123,11 @@ class NotePipeline(private val ctx: Context) {
         check(lang.llm.isReady(ctx)) { "Najpierw pobierz model ${lang.llm.label}" }
 
         // Part by part if the transcript is long.
-        truncated = false
         var budget = 14_000 // characters per part; shrinks if the model says the prompt is too long
         var notes = emptyList<String>()
         while (true) {
             val parts = splitText(plain, budget)
+            truncated = false
             try {
                 notes = parts.mapIndexed { i, part ->
                     normalizeHeadings(generate(lang, lang.notePrompt(part), i + 1, parts.size, onStep), lang)
@@ -155,7 +155,7 @@ class NotePipeline(private val ctx: Context) {
         }
         val note = notes[0]
 
-        val warnings = unsupportedNames(note, plain, lang) + listOfNotNull(if (truncated) truncatedWarning(lang) else null)
+        val warnings = t.warnings + unsupportedNames(note, plain, lang) + listOfNotNull(if (truncated) truncatedWarning(lang) else null)
         return t.copy(note = note.trim(), warnings = warnings).also { write(it) }
     }
 
