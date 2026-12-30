@@ -87,6 +87,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -95,6 +99,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -218,6 +223,14 @@ class MainActivity : ComponentActivity() {
 
         val scroll = rememberScrollState()
         val scope = rememberCoroutineScope()
+        var cardTop by remember { mutableStateOf(0) }
+        var opening by remember { mutableStateOf<File?>(null) } // chosen from the list, not on screen yet
+        LaunchedEffect(ui.error) {
+            if (ui.error != null && opening != null) {
+                opening = null
+                scroll.animateScrollTo(0) // the error shows above the list
+            }
+        }
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
             Column(
                 Modifier.padding(pad).fillMaxSize().verticalScroll(scroll)
@@ -247,11 +260,22 @@ class MainActivity : ComponentActivity() {
 
                 ui.error?.let { ErrorBanner(it) }
                 run.error?.let { ErrorBanner(it) }
-                run.result?.let { key(it.file) { ResultCard(it, run.busy) } } // another text starts at its top
+                run.result?.let {
+                    key(it.file) { // another text starts at its top
+                        Box(Modifier.onGloballyPositioned { at ->
+                            cardTop = at.positionInParent().y.toInt()
+                            if (opening == it.file) {
+                                opening = null
+                                scope.launch { scroll.animateScrollTo(cardTop) }
+                            }
+                        }) { ResultCard(it, run.busy) }
+                    }
+                }
 
                 SavedSection(run) {
+                    // The text opens above the list; one already open only needs the scroll.
+                    if (run.result?.file == it.file) scope.launch { scroll.animateScrollTo(cardTop) } else opening = it.file
                     vm.open(it)
-                    scope.launch { scroll.animateScrollTo(0) } // the text opens above the list
                 }
                 RecordingsSection(ui, rec, run.busy, run.result, run.compressing)
                 Spacer(Modifier.height(8.dp))
@@ -260,6 +284,16 @@ class MainActivity : ComponentActivity() {
 
         if (ui.askLanguageFor != null) LanguageSheet(ui.askLanguageFor!!)
         if (showSettings) SettingsSheet(ui, onDismiss = { showSettings = false })
+    }
+
+    /**
+     * The height for a text with its own scroll area: at most half the window, so in
+     * landscape there is still room to reach what is below it.
+     */
+    @Composable
+    private fun textHeight(max: Dp): Dp {
+        val window = LocalWindowInfo.current.containerSize.height
+        return max.coerceAtMost(with(LocalDensity.current) { window.toDp() } / 2)
     }
 
     private enum class Stage { Idle, Recording, Finishing, Working }
@@ -439,7 +473,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(run.liveText.length) { scroll.animateScrollTo(scroll.maxValue) }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    modifier = Modifier.fillMaxWidth().height(textHeight(220.dp)),
                 ) {
                     Text(
                         run.liveText.takeLast(3000), Modifier.verticalScroll(scroll).padding(12.dp),
@@ -573,7 +607,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(lines.size, live.partial) { scroll.animateScrollTo(scroll.maxValue) }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().height(if (tall) 300.dp else 180.dp),
+            modifier = Modifier.fillMaxWidth().height(textHeight(if (tall) 300.dp else 180.dp)),
         ) {
             Column(Modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Na żywo", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -649,7 +683,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (showTranscript) {
                     // Its own scroll area: an hour of talk would push everything else off the screen.
-                    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Box(Modifier.fillMaxWidth().heightIn(max = textHeight(360.dp)).verticalScroll(rememberScrollState())) {
                         SelectionContainer { Text(r.transcript, style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
