@@ -66,10 +66,12 @@ object NoteRunner {
     // service stays in the foreground until both are done.
     private val active = AtomicInteger(0)
 
+    @Synchronized // with release, so that a stop never overtakes the next start
     private fun hold(ctx: Context) {
         if (active.getAndIncrement() == 0) ProcessingService.start(ctx)
     }
 
+    @Synchronized
     private fun release(ctx: Context) {
         if (active.decrementAndGet() == 0) ProcessingService.stop(ctx)
     }

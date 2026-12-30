@@ -154,7 +154,8 @@ class MainActivity : ComponentActivity() {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", r.file)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/markdown"
-            putExtra(Intent.EXTRA_TEXT, r.note ?: r.transcript)
+            // Past Android's limit for one call to another app the text goes only as the file.
+            (r.note ?: r.transcript).takeIf { it.length <= MAX_SHARED_CHARS }?.let { putExtra(Intent.EXTRA_TEXT, it) }
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -172,7 +173,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun copy(r: NoteResult) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note ?: r.transcript))
+        val text = r.note ?: r.transcript
+        if (text.length > MAX_SHARED_CHARS) {
+            Toast.makeText(this, "Tekst jest za długi do skopiowania, udostępnij plik", Toast.LENGTH_LONG).show()
+            return
+        }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", text))
         // Android 13+ shows its own confirmation.
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Skopiowano", Toast.LENGTH_SHORT).show()
     }
@@ -189,10 +195,11 @@ class MainActivity : ComponentActivity() {
         // Recording stopped: hand the file to the pipeline with the language chosen at start.
         // The language comes from the service: the view model may be a new one if the
         // activity was closed (swiped from recents) while the service kept recording.
-        LaunchedEffect(rec.recording, rec.finishing) {
+        // A job still running would refuse it, so the recording waits for its end.
+        LaunchedEffect(rec.recording, rec.finishing, run.busy) {
             val f = rec.file
             val lang = rec.lang
-            if (!rec.recording && !rec.finishing && f != null && lang != null) {
+            if (!rec.recording && !rec.finishing && !run.busy && f != null && lang != null) {
                 val live = rec.live
                 RecordingService.consume()
                 vm.recordingFinished(f, lang, live)
@@ -740,7 +747,10 @@ class MainActivity : ComponentActivity() {
                 ModelChoice(
                     "Model dla plików", SpeechModel.all.filter { it.forFiles }, ui.fileModelId, ui.modelsVersion, vm::setFileModel,
                 )
-                Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po transkrypcji", "Zostaje sama transkrypcja")
+                Toggle(
+                    ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po transkrypcji",
+                    "Zostaje sam tekst: skopiuj go albo udostępnij, zanim zamkniesz kartę",
+                )
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(8.dp))
@@ -880,6 +890,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val BARS = 32
+        const val MAX_SHARED_CHARS = 100_000
         private val fileStamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT)
         private val shown = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.forLanguageTag("pl"))
 

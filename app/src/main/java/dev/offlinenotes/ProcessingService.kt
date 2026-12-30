@@ -14,8 +14,40 @@ import android.os.PowerManager
 import android.util.Log
 
 /**
+ * Decides when a foreground service may be stopped. Android kills the app when a
+ * service is stopped between startForegroundService and its startForeground, and
+ * a job as short as saving a live transcript can end in that gap; the stop then
+ * waits for the last pending start.
+ */
+internal class StopGate {
+    private var pending = 0
+    private var wanted = false
+
+    /** [request] asks the system for a start; a throw means that none is pending. */
+    @Synchronized
+    fun start(request: () -> Unit) {
+        request()
+        pending++
+        wanted = true
+    }
+
+    /** Called once per start, after startForeground. */
+    @Synchronized
+    fun started(stop: () -> Unit) {
+        pending--
+        if (pending == 0 && !wanted) stop()
+    }
+
+    @Synchronized
+    fun stop(stop: () -> Unit) {
+        wanted = false
+        if (pending == 0) stop()
+    }
+}
+
+/**
  * Keeps the app in the foreground, with a partial wake lock, while
- * [NoteRunner] makes a note. It does no work itself: without it Android may
+ * [NoteRunner] runs a job. It does no work itself: without it Android may
  * stop the CPU when the screen goes off, or kill the process once the activity
  * is gone, and an hour of transcription would be lost.
  */
@@ -25,8 +57,10 @@ class ProcessingService : Service() {
         private const val CHANNEL = "processing"
         private const val MAX_MS = 6L * 60 * 60 * 1000 // Android's limit for these service types
 
-        fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, ProcessingService::class.java))
-        fun stop(ctx: Context) = ctx.stopService(Intent(ctx, ProcessingService::class.java))
+        private val gate = StopGate()
+
+        fun start(ctx: Context) = gate.start { ctx.startForegroundService(Intent(ctx, ProcessingService::class.java)) }
+        fun stop(ctx: Context) = gate.stop { ctx.stopService(Intent(ctx, ProcessingService::class.java)) }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -35,7 +69,7 @@ class ProcessingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Tworzenie notatki", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Transkrypcja i notatki", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CHANNEL)
             .setContentTitle("Notatki offline pracują")
@@ -70,6 +104,7 @@ class ProcessingService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:processing")
                 .apply { acquire(MAX_MS) }
         }
+        gate.started { stopSelf() }
         return START_NOT_STICKY
     }
 
