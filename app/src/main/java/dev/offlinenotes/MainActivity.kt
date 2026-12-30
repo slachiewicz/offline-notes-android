@@ -71,9 +71,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +93,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -101,6 +105,7 @@ import dev.offlinenotes.ui.RecordRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -211,9 +216,11 @@ class MainActivity : ComponentActivity() {
             SpeechModel.all.none { it.isReady(this) }
         }
 
+        val scroll = rememberScrollState()
+        val scope = rememberCoroutineScope()
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
             Column(
-                Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())
+                Modifier.padding(pad).fillMaxSize().verticalScroll(scroll)
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -240,8 +247,12 @@ class MainActivity : ComponentActivity() {
 
                 ui.error?.let { ErrorBanner(it) }
                 run.error?.let { ErrorBanner(it) }
-                run.result?.let { ResultCard(it, run.busy) }
+                run.result?.let { key(it.file) { ResultCard(it, run.busy) } } // another text starts at its top
 
+                SavedSection(run) {
+                    vm.open(it)
+                    scope.launch { scroll.animateScrollTo(0) } // the text opens above the list
+                }
                 RecordingsSection(ui, rec, run.busy, run.result, run.compressing)
                 Spacer(Modifier.height(8.dp))
             }
@@ -621,7 +632,7 @@ class MainActivity : ComponentActivity() {
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.large, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (r.note != null) "Notatka gotowa" else "Transkrypcja gotowa", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text(if (r.note != null) "Notatka" else "Transkrypcja", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     IconButton(onClick = { share(r) }) { Icon(AppIcons.Share, "Udostępnij") }
                     IconButton(onClick = { copy(r) }) { Icon(AppIcons.Copy, "Kopiuj") }
                     IconButton(onClick = vm::clearResult) { Icon(AppIcons.Close, "Zamknij") }
@@ -629,12 +640,20 @@ class MainActivity : ComponentActivity() {
                 r.warnings.forEach {
                     Pill(null, "⚠ $it", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                 }
-                if (r.note != null) SelectionContainer { NoteText(r.note) }
-                else {
+                var showTranscript by remember(r.file, r.note) { mutableStateOf(r.note == null) }
+                if (r.note != null) {
+                    SelectionContainer { NoteText(r.note) }
+                    TextButton(onClick = { showTranscript = !showTranscript }) {
+                        Text(if (showTranscript) "Ukryj transkrypcję" else "Pokaż transkrypcję")
+                    }
+                }
+                if (showTranscript) {
                     // Its own scroll area: an hour of talk would push everything else off the screen.
                     Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                         SelectionContainer { Text(r.transcript, style = MaterialTheme.typography.bodyMedium) }
                     }
+                }
+                if (r.note == null) {
                     FilledTonalButton(onClick = { vm.makeNote(r) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Icon(AppIcons.Notes, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -749,7 +768,7 @@ class MainActivity : ComponentActivity() {
                 )
                 Toggle(
                     ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po transkrypcji",
-                    "Zostaje sam tekst: skopiuj go albo udostępnij, zanim zamkniesz kartę",
+                    "Zostaje sam tekst na liście transkrypcji",
                 )
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
@@ -831,6 +850,34 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(6.dp))
                         Text("Pobierz")
                     }
+                }
+            }
+        }
+    }
+
+    /** Every saved transcript, with or without a note; a tap opens it in the card above. */
+    @Composable
+    private fun SavedSection(run: RunState, onOpen: (SavedText) -> Unit) {
+        // Read again when a job has saved something.
+        val saved by produceState(emptyList<SavedText>(), run.result, run.busy) {
+            value = withContext(Dispatchers.IO) { NotePipeline.saved(this@MainActivity) }
+        }
+        if (saved.isEmpty()) return
+        Column {
+            Text("Transkrypcje", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
+            saved.forEach { t ->
+                Column(
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                        .clickable(enabled = !run.busy, onClickLabel = "Otwórz") { onOpen(t) }.padding(vertical = 8.dp),
+                ) {
+                    Text(
+                        "${prettyName(t.file)} · ${t.lang.name}${if (t.hasNote) " · z notatką" else ""}",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        t.preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

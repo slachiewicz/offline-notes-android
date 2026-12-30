@@ -119,6 +119,9 @@ object NoteRunner {
         job?.cancel()   // stops decoding and the stages between native calls
     }
 
+    /** Puts a saved transcript on screen, as if its job had just ended; not while a job runs. */
+    fun show(r: NoteResult) = _state.update { if (it.busy) it else RunState(result = r, compressing = it.compressing) }
+
     fun clear() = _state.update { if (it.busy) it else RunState(compressing = it.compressing) }
 
     /** The stages this request goes through; a live transcript is only saved. */
