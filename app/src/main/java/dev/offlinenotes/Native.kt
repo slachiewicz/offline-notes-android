@@ -4,7 +4,8 @@ package dev.offlinenotes
 interface NativeListener {
     /**
      * [stage] is [LOADING] (the model file) or [READING] (the prompt), with a
-     * percentage; or [PROMPT_TOKENS] or [CONTEXT], with the value itself.
+     * percentage; or [PROMPT_TOKENS] or [CONTEXT], with the value itself; or
+     * [TRUNCATED], with the token limit that cut the answer short.
      */
     fun onStage(stage: Int, percent: Int)
     fun onText(bytes: ByteArray)
@@ -14,6 +15,7 @@ interface NativeListener {
         const val READING = 1
         const val PROMPT_TOKENS = 2
         const val CONTEXT = 3
+        const val TRUNCATED = 4
     }
 }
 
@@ -69,7 +71,7 @@ object Native {
 
     /**
      * Transcribes one chunk; lines are stamped relative to the start of the
-     * recording. [beamSize] 1 is greedy (live), more is beam search (files).
+     * recording. [beamSize] 1 is greedy, more is beam search.
      * Throws CancellationException after [cancel].
      */
     external fun whisperChunk(
@@ -89,21 +91,24 @@ object Native {
 
     /**
      * Opens a tinyasr language pack with its voice activity detector; returns a
-     * handle for [tinyasrFile] and [tinyasrLiveOpen].
+     * handle for [tinyasrFileOpen] and [tinyasrLiveOpen].
      */
     external fun tinyasrOpen(asrPath: String, vadPath: String, threads: Int): Long
 
-    /** Close every live session of the handle first. */
+    /** Close every file and live session of the handle first. */
     external fun tinyasrClose(handle: Long)
 
-    /**
-     * Transcribes finished audio; returns a JSON array of words, see [TinyWord].
-     * Throws CancellationException after [cancel].
-     */
-    external fun tinyasrFile(handle: Long, samples: FloatArray, language: String): ByteArray
+    /** Starts one finished recording, fed in chunks; used from one thread at a time. */
+    external fun tinyasrFileOpen(handle: Long, language: String): Long
 
-    /** Percent done of the [tinyasrFile] call in progress, 0..100. */
-    external fun tinyasrProgress(): Int
+    /**
+     * Feeds the next chunk, or ends the audio with [last]; returns a JSON array of
+     * the words ready so far, see [TinyWord], timed from the start of the
+     * recording. Throws CancellationException after [cancel].
+     */
+    external fun tinyasrFilePush(file: Long, samples: FloatArray, last: Boolean): ByteArray
+
+    external fun tinyasrFileClose(file: Long)
 
     /** Starts live recognition; returns a session, used from one thread at a time. */
     external fun tinyasrLiveOpen(handle: Long, language: String): Long

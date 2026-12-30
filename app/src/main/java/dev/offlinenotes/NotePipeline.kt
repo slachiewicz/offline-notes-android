@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** Progress events the UI shows while a note is being made. */
+/** Progress events the UI shows while a transcript or a note is being made. */
 sealed interface Step {
     data class Decoding(val fraction: Float) : Step
     data object LoadingSpeech : Step
@@ -23,25 +23,33 @@ sealed interface Step {
     data class Writing(val part: Int, val parts: Int, val note: String, val tokens: Int) : Step
 }
 
-data class NoteResult(val note: String, val transcript: String, val warnings: List<String>, val file: File)
+/** A saved transcript of timestamped lines, and the [note] once the user has asked for one. */
+data class NoteResult(
+    val transcript: String,
+    val file: File,
+    val lang: Language,
+    val note: String? = null,
+    val warnings: List<String> = emptyList(),
+)
 
 /**
- * Audio → transcript (Whisper or Parakeet, see [SpeechModel]) → note (Bielik for
- * Polish, Gemma for English). Long transcripts are split into parts that fit
- * the model's context, noted separately, then merged.
+ * Audio → transcript (see [SpeechModel]), and on request transcript → note
+ * (Bielik for Polish, Gemma for English). Long transcripts are split into parts
+ * that fit the model's context, noted separately, then merged.
  */
 class NotePipeline(private val ctx: Context) {
 
     private val threads = CpuInfo.threads
     private val tuning = LlmTuning.current
+    private var truncated = false // a part of the note reached the token limit
 
     /**
      * Decodes [audio] to a temporary PCM file, transcribes it in windows of one to
-     * three minutes on one open model, then writes the note. Memory stays flat
+     * three minutes on one open model, then saves the transcript. Memory stays flat
      * whatever the length of the meeting.
      */
-    fun run(audio: Uri, lang: Language, speech: SpeechModel, onStep: (Step) -> Unit): NoteResult {
-        check(speech.isReady(ctx) && lang.llm.isReady(ctx)) { "Najpierw pobierz modele dla języka: ${lang.label}" }
+    fun transcribe(audio: Uri, lang: Language, speech: SpeechModel, onStep: (Step) -> Unit): NoteResult {
+        check(speech.isReady(ctx)) { "Najpierw pobierz model ${speech.label}" }
 
         val pcm = File(ctx.cacheDir, "decoded.pcm")
         try {
@@ -49,7 +57,6 @@ class NotePipeline(private val ctx: Context) {
 
             val windows = PcmWindows(pcm, speech.windowSec)
             val total = windows.totalSamples.coerceAtLeast(1)
-            val plain = StringBuilder()
             val stamped = StringBuilder()
             onStep(Step.LoadingSpeech)
             val tLoad = SystemClock.elapsedRealtime()
@@ -60,7 +67,7 @@ class NotePipeline(private val ctx: Context) {
             onStep(Step.Transcribing(0, ""))
             // A window is up to 3 minutes, so between windows the bar would stand
             // still; this thread moves it with the model's own progress meanwhile
-            // (Whisper reports it; Parakeet's one-minute windows do not need it).
+            // (Whisper reports it; the one-minute windows of the others do not need it).
             val window = AtomicReference(0L to 0L) // start, length in samples
             val running = AtomicBoolean(true)
             val ticker = thread(name = "asr-progress") {
@@ -80,31 +87,43 @@ class NotePipeline(private val ctx: Context) {
                 windows.forEach { samples, start ->
                     window.set(start to samples.size.toLong())
                     val t0 = SystemClock.elapsedRealtime()
-                    val out = asr.transcribe(samples, start / SAMPLE_RATE, plain.takeLast(200).toString(), live = false)
+                    val out = asr.transcribe(samples, start / SAMPLE_RATE, plainText(stamped.toString()).takeLast(200))
                     val ms = SystemClock.elapsedRealtime() - t0
                     Log.i(TAG, "${speech.id}: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), ms))
                     Nerd.set("Mowa: ostatnie okno", "%.1f s audio w %.1f s".format(samples.size / SAMPLE_RATE.toFloat(), ms / 1000f))
-                    synchronized(stamped) { appendLines(out, plain, stamped) }
+                    synchronized(stamped) { appendLines(out, stamped) }
                     val done = start + samples.size
                     onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
                 }
+                val rest = asr.finish()
+                synchronized(stamped) { appendLines(rest, stamped) }
             } finally {
                 running.set(false)
                 ticker.join()
                 asr.close()
             }
-            return fromTranscript(plain.toString().trim(), stamped.toString().trim(), lang, onStep)
+            return saveTranscript(stamped.toString().trim(), lang)
         } finally {
             pcm.delete()
         }
     }
 
-    /** Writes the note from a transcript that already exists (live mode). */
-    fun fromTranscript(plain: String, timestamped: String, lang: Language, onStep: (Step) -> Unit): NoteResult {
-        check(plain.isNotBlank()) { "Transkrypcja jest pusta: nagranie jest ciche albo za krótkie" }
+    /** Saves a finished transcript, made live or from a file, as the result of the job. */
+    fun saveTranscript(timestamped: String, lang: Language): NoteResult {
+        check(timestamped.isNotBlank()) { "Transkrypcja jest pusta: nagranie jest ciche albo za krótkie" }
+        val dir = File(ctx.filesDir, "notes").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT).format(Date())
+        return NoteResult(timestamped, File(dir, "$stamp.md"), lang).also { write(it) }
+    }
+
+    /** Writes the note for a saved transcript, into the same file above it. */
+    fun addNote(t: NoteResult, onStep: (Step) -> Unit): NoteResult {
+        val lang = t.lang
+        val plain = plainText(t.transcript)
         check(lang.llm.isReady(ctx)) { "Najpierw pobierz model ${lang.llm.label}" }
 
-        // 2. Note, part by part if needed.
+        // Part by part if the transcript is long.
+        truncated = false
         var budget = 14_000 // characters per part; shrinks if the model says the prompt is too long
         var notes = emptyList<String>()
         while (true) {
@@ -136,8 +155,8 @@ class NotePipeline(private val ctx: Context) {
         }
         val note = notes[0]
 
-        val warnings = unsupportedNames(note, plain, lang)
-        return NoteResult(note.trim(), timestamped, warnings, save(note, timestamped, warnings, lang))
+        val warnings = unsupportedNames(note, plain, lang) + listOfNotNull(if (truncated) truncatedWarning(lang) else null)
+        return t.copy(note = note.trim(), warnings = warnings).also { write(it) }
     }
 
     private fun generate(lang: Language, prompt: String, part: Int, parts: Int, onStep: (Step) -> Unit): String {
@@ -162,6 +181,10 @@ class NotePipeline(private val ctx: Context) {
                             tLoaded = SystemClock.elapsedRealtime()
                             Nerd.set("LLM: wczytanie$suffix", "${tLoaded - t0} ms")
                             Nerd.set("LLM: prompt$suffix", "$percent tokenów")
+                            return
+                        }
+                        NativeListener.TRUNCATED -> {
+                            truncated = true
                             return
                         }
                         NativeListener.CONTEXT -> {
@@ -202,27 +225,34 @@ class NotePipeline(private val ctx: Context) {
         return out
     }
 
-    private fun save(note: String, transcript: String, warnings: List<String>, lang: Language): File {
-        val dir = File(ctx.filesDir, "notes").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT).format(Date())
-        val f = File(dir, "$stamp.md")
-        val heading = if (lang == Language.PL) "Transkrypcja" else "Transcript"
-        f.writeText(buildString {
-            append(note.trim()).append("\n\n")
-            if (warnings.isNotEmpty()) warnings.forEach { append("> ⚠ ").append(it).append('\n') }
-            append("\n## ").append(heading).append("\n\n").append(transcript).append('\n')
-        })
-        return f
+    /** Replaces the file in one step: it may hold the only copy of the transcript. */
+    private fun write(r: NoteResult) {
+        val tmp = File(r.file.path + ".tmp")
+        tmp.writeText(markdown(r))
+        check(tmp.renameTo(r.file)) { "Nie udało się zapisać ${r.file.name}" }
     }
 
     companion object {
-        /** Splits Whisper's "[hh:mm:ss] text" lines into the plain and the timestamped transcript. */
-        fun appendLines(out: String, plain: StringBuilder, stamped: StringBuilder) {
-            out.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-                stamped.append(line.trim()).append('\n')
-                plain.append(line.substringAfter("] ").trim()).append('\n')
-            }
+        /** Adds a model's "[hh:mm:ss] text" lines to the transcript. */
+        fun appendLines(out: String, stamped: StringBuilder) =
+            out.lineSequence().filter { it.isNotBlank() }.forEach { stamped.append(it.trim()).append('\n') }
+
+        /** The transcript without its timestamps, as the note model reads it. */
+        fun plainText(stamped: String): String =
+            stamped.lineSequence().filter { it.isNotBlank() }.joinToString("\n") { it.substringAfter("] ").trim() }
+
+        /** The saved file: the note, if there is one, above the transcript. */
+        fun markdown(r: NoteResult): String = buildString {
+            if (r.note != null) append(r.note).append("\n\n")
+            r.warnings.forEach { append("> ⚠ ").append(it).append('\n') }
+            if (isNotEmpty()) append('\n')
+            append("## ").append(if (r.lang == Language.PL) "Transkrypcja" else "Transcript")
+            append("\n\n").append(r.transcript).append('\n')
         }
+
+        private fun truncatedWarning(lang: Language) =
+            if (lang == Language.PL) "Notatka doszła do limitu długości i może być ucięta"
+            else "The note reached its length limit and may be cut short"
 
         private const val MERGE_CHARS = 9_000 // part notes merged in one prompt
 

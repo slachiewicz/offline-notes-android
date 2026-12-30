@@ -17,8 +17,7 @@ import kotlin.concurrent.thread
 /**
  * Live text from a true streaming model (NVIDIA Nemotron 3.5 ASR Streaming
  * through sherpa-onnx). Audio goes in as it is recorded and text comes out
- * every 0.56 s; there is no cutting at pauses and no re-transcribing, unlike
- * [LiveTranscriber]. A line is closed when the model sees the end of an
+ * every 0.56 s. A line is closed when the model sees the end of an
  * utterance (a pause after speech, or 20 s without one).
  */
 class StreamingTranscriber(
@@ -30,11 +29,11 @@ class StreamingTranscriber(
     private val app = ctx.applicationContext
     private val poison = FloatArray(0)
     private val queue = LinkedBlockingQueue<FloatArray>()
-    private val plain = StringBuilder()
+    @Volatile private var failed = false
     private val stamped = StringBuilder()
 
     init {
-        LiveTranscriber._state.value = LiveState(active = true)
+        Live._state.value = LiveState(active = true)
         Nerd.reset()
     }
 
@@ -48,7 +47,8 @@ class StreamingTranscriber(
             open().also { Nerd.set("Mowa", "${model.label}, wczytany w ${SystemClock.elapsedRealtime() - t} ms") }
         } catch (e: Throwable) {
             Log.w(TAG, "streaming model failed to load", e)
-            LiveTranscriber._state.update { it.copy(error = "Nie udało się wczytać modelu: ${e.message}") }
+            failed = true
+            Live._state.update { it.copy(error = "Nie udało się wczytać modelu: ${e.message}") }
             null
         }
         val stream = recognizer?.createStream()
@@ -81,14 +81,13 @@ class StreamingTranscriber(
                 val end = chunk === poison || recognizer.isEndpoint(stream)
                 if (end) {
                     if (text.isNotEmpty()) {
-                        plain.append(text).append('\n')
                         stamped.append('[').append(stamp(segStart / SAMPLE_RATE)).append("] ").append(text).append('\n')
                         lines++
                     }
                     recognizer.reset(stream)
                     segStart = fed
                 }
-                LiveTranscriber._state.update {
+                Live._state.update {
                     it.copy(text = stamped.toString(), partial = if (end) "" else text, queued = queue.size)
                 }
                 if (chunk !== poison && fed % (SAMPLE_RATE * 2) < chunk.size) { // about every 2 s
@@ -134,8 +133,8 @@ class StreamingTranscriber(
     override fun finish(): LiveTranscript {
         queue.put(poison)
         worker.join()
-        LiveTranscriber._state.update { it.copy(active = false, queued = 0, partial = "") }
-        return LiveTranscript(plain.toString().trim(), stamped.toString().trim())
+        Live._state.update { it.copy(active = false, queued = 0, partial = "") }
+        return LiveTranscript(stamped.toString().trim(), complete = !failed)
     }
 
     companion object {

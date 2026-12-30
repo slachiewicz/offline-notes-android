@@ -46,14 +46,6 @@ object Models {
         sha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         label = "Whisper large-v3-turbo (dokładny)",
     )
-    val whisperSmall = ModelFile(
-        fileName = "ggml-small-q5_1.bin",
-        repo = "ggerganov/whisper.cpp",
-        revision = "5359861c739e955e79d9a303bcbc70fb988958b1",
-        sizeBytes = 190_085_487,
-        sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-        label = "Whisper small (szybki)",
-    )
     // Q4_0, not Q5_K_M: on a SM8850 (2026-12-19) it noted the same 2,043-token
     // transcript in about 17 s against 32 s, and Q5_K_M's note there named Office
     // 365 and SharePoint, which the meeting never mentioned.
@@ -73,8 +65,6 @@ object Models {
         sha256 = "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
         label = "Gemma 3 1B (English)",
     )
-
-    fun whisper(fast: Boolean) = if (fast) whisperSmall else whisperTurbo
 
     /** NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0), int8, as exported for sherpa-onnx. */
     val parakeetFiles: List<ModelFile> = listOf(
@@ -128,6 +118,12 @@ object Models {
         remotePath = "models/$name.gz",
         unpackedBytes = unpackedBytes,
     )
+
+    /** Deletes the downloads of models the app no longer has. */
+    fun deleteRetired(ctx: Context) {
+        val dir = File(ctx.filesDir, "models")
+        listOf("ggml-small-q5_1.bin", "ggml-small-q5_1.bin.part").forEach { File(dir, it).delete() }
+    }
 
     /**
      * Downloads [m] unless it is already present, resuming a partial file, then

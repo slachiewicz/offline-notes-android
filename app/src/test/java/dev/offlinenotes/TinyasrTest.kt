@@ -34,6 +34,20 @@ class TinyasrTest {
     }
 
     @Test
+    fun `a sentence split between two pieces of a file stays one line`() {
+        val s = TinySentences()
+        fun add(json: String, last: Boolean = false) = s.add(TinyWord.parse(JSONArray(json)), last)
+        assertEquals(
+            "[00:00:58] Tak.\n",
+            add("[${word("Tak.", 58.0)},${word("Wracamy", 59.0)}]"),
+        )
+        assertEquals("", add("[]"))
+        assertEquals("[00:00:59] Wracamy do tematu.\n", add("[${word("do", 60.1)},${word("tematu.", 60.4)},${word("Bez", 62.0)}]"))
+        assertEquals("[00:01:02] Bez kropki\n", add("[${word("kropki", 62.5)}]", last = true))
+        assertEquals("", add("[]", last = true))
+    }
+
+    @Test
     fun `live events build the transcript and keep the open words apart`() {
         val t = TinyLiveText()
         t.apply("""[{"type":"partial","open":[${word("Dzień", 0.5)}],"tail":[${word("dob", 0.9)}]}]""")
@@ -45,7 +59,6 @@ class TinyasrTest {
                 """{"type":"partial","open":[],"tail":[${word("Zaczynamy", 2.0)}]}]""",
         )
         assertEquals("[00:00:00] Dzień dobry.", t.stamped.toString().trim())
-        assertEquals("Dzień dobry.", t.plain.toString().trim())
         assertEquals("Zaczynamy", t.partial)
 
         t.apply("""[{"type":"commit","words":[${word("Zaczynamy.", 2.0)}]}]""")
