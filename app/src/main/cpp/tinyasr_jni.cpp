@@ -3,8 +3,6 @@
 
 #include <jni.h>
 
-#include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -13,9 +11,6 @@
 #include "tinyasr.h"
 
 namespace {
-
-// Percent of the current tinyasrFile call.
-std::atomic<int> g_progress{0};
 
 // Greedy, not tinyasr's default beam of 4, which drops whole stretches of fast talk
 // (https://github.com/dkaraush/tinyasr/issues/91): against another transcript of a
@@ -53,24 +48,21 @@ Java_dev_offlinenotes_Native_tinyasrClose(JNIEnv *, jobject, jlong handle) {
     tinyasr_free(reinterpret_cast<tinyasr_models *>(handle));
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_dev_offlinenotes_Native_tinyasrProgress(JNIEnv *, jobject) {
-    return g_progress;
-}
-
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_offlinenotes_Native_tinyasrFile(JNIEnv *env, jobject, jlong handle, jfloatArray jSamples, jstring jLang) {
-    g_progress = 0;
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_offlinenotes_Native_tinyasrFileOpen(JNIEnv *env, jobject, jlong handle, jstring jLang) {
     char err[512] = "";
     tinyasr_file *f = tinyasr_file_new(reinterpret_cast<tinyasr_models *>(handle), to_std(env, jLang).c_str(), BEAM,
                                        err, sizeof err);
-    if (!f) {
-        throw_java(env, "java/lang/IllegalStateException", err);
-        return nullptr;
-    }
+    if (!f) throw_java(env, "java/lang/IllegalStateException", err);
+    return reinterpret_cast<jlong>(f);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_offlinenotes_Native_tinyasrFilePush(JNIEnv *env, jobject, jlong file, jfloatArray jSamples, jboolean last) {
+    auto *f = reinterpret_cast<tinyasr_file *>(file);
     const std::vector<float> pcm = to_floats(env, jSamples);
-    tinyasr_file_push(f, pcm.data(), pcm.size());
-    tinyasr_file_finish(f);
+    if (!pcm.empty()) tinyasr_file_push(f, pcm.data(), pcm.size());
+    if (last) tinyasr_file_finish(f);
 
     // Each piece is a JSON array of words; join them into one.
     std::string out = "[";
@@ -82,15 +74,18 @@ Java_dev_offlinenotes_Native_tinyasrFile(JNIEnv *env, jobject, jlong handle, jfl
             if (out.size() > 1) out += ',';
             out.append(p, 1, p.size() - 2);
         }
-        g_progress = std::clamp(static_cast<int>(100 * tinyasr_file_progress(f)), 0, 100);
     }
     out += ']';
-    tinyasr_file_free(f);
     if (g_cancel) {
         throw_java(env, "java/util/concurrent/CancellationException", "Transcription cancelled");
         return nullptr;
     }
     return std_to_bytes(env, out);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_offlinenotes_Native_tinyasrFileClose(JNIEnv *, jobject, jlong file) {
+    tinyasr_file_free(reinterpret_cast<tinyasr_file *>(file));
 }
 
 extern "C" JNIEXPORT jlong JNICALL

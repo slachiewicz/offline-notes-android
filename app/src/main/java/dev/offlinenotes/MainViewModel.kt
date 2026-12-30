@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -14,7 +15,7 @@ import java.io.File
 sealed interface Source {
     data object NewRecording : Source
     data class Imported(val uri: Uri) : Source
-    /** A recording kept in the app, e.g. one whose note failed; made again from the list. */
+    /** A recording kept in the app, e.g. one whose transcription failed; done again from the list. */
     data class Existing(val file: File) : Source
 }
 
@@ -22,10 +23,9 @@ data class UiState(
     val askLanguageFor: Source? = null,
     val liveTranscription: Boolean = true,  // show text during the meeting
     val accurateFinalPass: Boolean = false, // after a live recording, transcribe the file again
-    /** Live model per language (see SpeechModel.all): Nemotron streams well in English only. */
-    val liveModelIds: Map<Language, String> = Language.entries.associateWith { SpeechModel.Whisper(Models.whisperSmall).id },
-    val fileModelId: String = SpeechModel.Whisper(Models.whisperTurbo).id, // files, and the pass above
-    val deleteRecording: Boolean = false,   // drop the audio once the note exists, instead of compressing it
+    val liveModelIds: Map<Language, String> = Language.entries.associateWith { SpeechModel.Tinyasr.id },
+    val fileModelId: String = SpeechModel.Tinyasr.id, // files, and the pass above
+    val deleteRecording: Boolean = false,   // drop the audio once the transcript exists, instead of compressing it
     val downloads: Map<String, Float> = emptyMap(), // model id -> fraction
     val error: String? = null,
     val modelsVersion: Int = 0,     // bumped after a download so the UI re-reads file state
@@ -40,11 +40,21 @@ data class UiState(
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val prefs = app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+
+    init {
+        // Choices made before tinyasr became the model for both languages are dropped once.
+        if (!prefs.getBoolean("tinyasrDefault", false)) {
+            prefs.edit().remove("liveModel").remove("liveModel.PL").remove("liveModel.EN").remove("fileModel")
+                .putBoolean("tinyasrDefault", true).apply()
+        }
+        viewModelScope.launch(Dispatchers.IO) { Models.deleteRetired(app) }
+    }
+
     private val _ui = MutableStateFlow(
         UiState().let { d ->
             d.copy(
                 liveModelIds = Language.entries.associateWith { l ->
-                    prefs.getString("liveModel.${l.name}", null) ?: legacyLiveModel(l) ?: d.liveModelIds.getValue(l)
+                    prefs.getString("liveModel.${l.name}", null) ?: d.liveModelIds.getValue(l)
                 },
                 fileModelId = prefs.getString("fileModel", null) ?: d.fileModelId,
             )
@@ -52,7 +62,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val ui: StateFlow<UiState> = _ui
 
-    private val busyMessage = "Poczekaj na koniec nagrania i notatki, potem spróbuj ponownie"
+    private val busyMessage = "Poczekaj na koniec nagrania i transkrypcji, potem spróbuj ponownie"
 
     /** One job at a time: a second one would fight the first for the UI and the cancel flag. */
     fun requestLanguage(src: Source) = _ui.update {
@@ -70,14 +80,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(liveModelIds = it.liveModelIds + (lang to m.id)) }
     }
 
-    /**
-     * The one live choice of earlier builds: kept for both languages, except that
-     * Nemotron becomes Parakeet for Polish (16.6% against 7.3% WER on FLEURS).
-     */
-    private fun legacyLiveModel(lang: Language): String? {
-        val old = prefs.getString("liveModel", null) ?: return null
-        return if (lang == Language.PL && old == SpeechModel.Nemotron.id) SpeechModel.Parakeet.id else old
-    }
     fun setFileModel(m: SpeechModel) {
         prefs.edit().putString("fileModel", m.id).apply()
         _ui.update { it.copy(fileModelId = m.id) }
@@ -86,14 +88,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Model for live text during a recording in [lang], or null when live mode is off. */
     fun liveModel(lang: Language): SpeechModel? =
         if (!_ui.value.liveTranscription) null
-        else SpeechModel.byId(_ui.value.liveModelIds[lang]) ?: SpeechModel.Whisper(Models.whisperSmall)
+        else SpeechModel.byId(_ui.value.liveModelIds[lang])?.takeIf { it.forLive } ?: SpeechModel.Tinyasr
 
-    /** Model for transcribing a whole file, or null when the live transcript is used as is. */
-    private fun fileModel(src: Source): SpeechModel? {
-        val u = _ui.value
-        if (src is Source.NewRecording && u.liveTranscription && !u.accurateFinalPass) return null
-        return SpeechModel.byId(u.fileModelId)?.takeIf { it.forFiles } ?: SpeechModel.Whisper(Models.whisperTurbo)
-    }
+    /** Model for transcribing a whole file. */
+    private fun fileModel(): SpeechModel = SpeechModel.byId(_ui.value.fileModelId)?.takeIf { it.forFiles } ?: SpeechModel.Tinyasr
 
     fun clearResult() {
         NoteRunner.clear()
@@ -101,12 +99,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Labels of the models this job needs that are not downloaded yet. */
-    private fun missingModels(src: Source, lang: Language): List<String> =
-        listOfNotNull(if (src is Source.NewRecording) liveModel(lang) else null, fileModel(src))
-            .distinctBy { it.id }.filterNot { it.isReady(ctx) }.map { it.label } +
-            listOf(lang.llm).filterNot { it.isReady(ctx) }.map { it.label }
+    private fun missingModels(src: Source, lang: Language): List<String> {
+        val live = if (src is Source.NewRecording) liveModel(lang) else null
+        val file = if (live == null || _ui.value.accurateFinalPass) fileModel() else null
+        return listOfNotNull(live, file).distinctBy { it.id }.filterNot { it.isReady(ctx) }.map { it.label }
+    }
 
-    /** Called from the language dialog: the user's choice decides both models. */
+    /** Called from the language dialog: the user's choice decides the model and its language. */
     fun languageChosen(lang: Language, startRecording: () -> Unit) {
         val src = _ui.value.askLanguageFor ?: return
         _ui.update { it.copy(askLanguageFor = null) }
@@ -115,35 +114,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(error = "Brakuje modeli: ${missing.joinToString()}. Pobierz je w ustawieniach.") }
             return
         }
-        val speech = fileModel(src)
         when (src) {
             Source.NewRecording -> startRecording()
-            is Source.Imported -> startNote(NoteRequest(lang, audio = src.uri, speech = speech))
-            is Source.Existing -> startNote(
+            is Source.Imported -> start(NoteRequest(lang, audio = src.uri, speech = fileModel()))
+            is Source.Existing -> start(
                 NoteRequest(
-                    lang, audio = Uri.fromFile(src.file), speech = speech,
+                    lang, audio = Uri.fromFile(src.file), speech = fileModel(),
                     recording = src.file, deleteRecording = _ui.value.deleteRecording,
                 ),
             )
         }
     }
 
-    /** A recording ended; its language comes from the service, which outlives this view model. */
+    /**
+     * A recording ended; its language comes from the service, which outlives this
+     * view model. The live transcript is the result, unless the user asked for a
+     * second pass or the live model failed on the way.
+     */
     fun recordingFinished(wav: File, lang: Language, live: LiveTranscript?) {
-        val model = fileModel(Source.NewRecording)
         val del = _ui.value.deleteRecording
-        if (live != null && model == null) {
-            startNote(NoteRequest(lang, live = live, recording = wav, deleteRecording = del))
+        if (live != null && live.complete && !_ui.value.accurateFinalPass) {
+            start(NoteRequest(lang, live = live, recording = wav, deleteRecording = del))
         } else {
-            // No model chosen and no live text: the options were reset with a new view
-            // model while a recording without live mode ran. Use a model that is here.
-            val speech = model ?: SpeechModel.all.filter { it.forFiles }.reversed().firstOrNull { it.isReady(ctx) }
-                ?: SpeechModel.Whisper(Models.whisperTurbo)
-            startNote(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
+            // The chosen model may be missing here: it is checked before a recording only
+            // when the recording is known to need it. Use one that is downloaded.
+            val speech = fileModel().takeIf { it.isReady(ctx) }
+                ?: SpeechModel.all.firstOrNull { it.forFiles && it.isReady(ctx) } ?: fileModel()
+            start(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
         }
     }
 
-    private fun startNote(req: NoteRequest) {
+    /** Writes a note for a finished transcript, when the user asks for one. */
+    fun makeNote(t: NoteResult) {
+        val rec = RecordingService.state.value
+        if (rec.recording || rec.finishing) _ui.update { it.copy(error = busyMessage) }
+        else if (!t.lang.llm.isReady(ctx)) _ui.update { it.copy(error = "Brakuje modelu: ${t.lang.llm.label}. Pobierz go w ustawieniach.") }
+        else start(NoteRequest(t.lang, noteFor = t))
+    }
+
+    private fun start(req: NoteRequest) {
+        _ui.update { it.copy(error = null) }
         if (!NoteRunner.start(ctx, req)) _ui.update { it.copy(error = busyMessage) }
     }
 

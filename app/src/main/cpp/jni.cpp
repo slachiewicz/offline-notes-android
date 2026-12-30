@@ -54,6 +54,7 @@ struct Listener {
     // Facts for the stats screen; the second argument is the value, not a percentage.
     static constexpr int PROMPT_TOKENS = 2;
     static constexpr int CONTEXT = 3;
+    static constexpr int TRUNCATED = 4;  // maxTokens reached before the model ended its answer
 
     Listener(JNIEnv *e, jobject o) : env(e), obj(o) {
         jclass c = env->GetObjectClass(o);
@@ -326,13 +327,17 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
 
     std::string out;
     std::string pending;  // bytes not yet sent because they end mid-character
+    bool ended = false;
     for (int i = 0; i < maxTokens && error.empty(); ++i) {
         if (g_cancel) {
             error = "cancelled";
             break;
         }
         const llama_token tok = llama_sampler_sample(smpl, ctx, -1);
-        if (llama_vocab_is_eog(vocab, tok)) break;
+        if (llama_vocab_is_eog(vocab, tok)) {
+            ended = true;
+            break;
+        }
 
         char piece[256];
         const int np = llama_token_to_piece(vocab, tok, piece, sizeof piece, 0, false);
@@ -352,6 +357,7 @@ Java_dev_offlinenotes_Native_generate(JNIEnv *env, jobject, jstring jModel, jbyt
         n_pos += 1;
     }
     out += pending;
+    if (!ended && error.empty()) listener.stage(Listener::TRUNCATED, maxTokens);
 
     llama_batch_ext_free(batch);
     llama_sampler_free(smpl);

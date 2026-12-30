@@ -26,9 +26,23 @@ internal data class TinyWord(val text: String, val start: Float, val join: Boole
     }
 }
 
+/**
+ * Lines from words that arrive in pieces of a file: a sentence still open at the
+ * end of a piece waits for the rest of it.
+ */
+internal class TinySentences {
+    private var open = emptyList<TinyWord>()
+
+    fun add(words: List<TinyWord>, last: Boolean): String {
+        val all = open + words
+        val n = if (last) all.size else all.indexOfLast { it.text.isNotEmpty() && it.text.last() in ".?!" } + 1
+        open = all.drop(n)
+        return TinyWord.lines(all.take(n), 0)
+    }
+}
+
 /** The transcript of a live tinyasr session, built from its events. */
 internal class TinyLiveText {
-    val plain = StringBuilder()
     val stamped = StringBuilder()
 
     /** Words that may still change; each "partial" event replaces them. */
@@ -41,7 +55,7 @@ internal class TinyLiveText {
             val e = a.getJSONObject(i)
             when (e.getString("type")) {
                 "commit" -> {
-                    NotePipeline.appendLines(TinyWord.lines(TinyWord.parse(e.getJSONArray("words")), 0), plain, stamped)
+                    NotePipeline.appendLines(TinyWord.lines(TinyWord.parse(e.getJSONArray("words")), 0), stamped)
                     partial = ""
                 }
                 "partial" -> partial = (TinyWord.parse(e.getJSONArray("open")) + TinyWord.parse(e.getJSONArray("tail")))
@@ -59,17 +73,31 @@ private fun openTinyasr(ctx: Context, lang: Language): Long {
     return Native.tinyasrOpen(pack.file(ctx).path, Models.tinyasrVad.file(ctx).path, CpuInfo.primeThreads)
 }
 
-/** tinyasr on finished audio, with full context. */
-internal class TinyasrAsr(ctx: Context, private val lang: Language) : Asr {
-    private val handle = openTinyasr(ctx, lang)
+/** tinyasr on finished audio: one pass over the whole recording, fed window by window. */
+internal class TinyasrAsr(ctx: Context, lang: Language) : Asr {
+    private val model = openTinyasr(ctx, lang)
+    private val file = try {
+        Native.tinyasrFileOpen(model, lang.whisperCode)
+    } catch (e: Throwable) {
+        Native.tinyasrClose(model)
+        throw e
+    }
+    private val sentences = TinySentences()
 
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String, live: Boolean): String {
-        val json = Native.tinyasrFile(handle, samples, lang.whisperCode).toString(Charsets.UTF_8)
-        return TinyWord.lines(TinyWord.parse(JSONArray(json)), offsetSec)
+    /** The words carry their time in the recording already, so [offsetSec] is not needed. */
+    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String) = read(samples, last = false)
+    override fun finish() = read(FloatArray(0), last = true)
+
+    private fun read(samples: FloatArray, last: Boolean): String {
+        val json = Native.tinyasrFilePush(file, samples, last).toString(Charsets.UTF_8)
+        return sentences.add(TinyWord.parse(JSONArray(json)), last)
     }
 
-    override fun progress() = Native.tinyasrProgress()
-    override fun close() = Native.tinyasrClose(handle)
+    override fun progress() = -1
+    override fun close() {
+        Native.tinyasrFileClose(file)
+        Native.tinyasrClose(model)
+    }
 }
 
 /**
@@ -83,10 +111,10 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
     private val queue = LinkedBlockingQueue<FloatArray>()
     private val text = TinyLiveText()
     private var ended = false // the worker took the poison
+    @Volatile private var failed = false
 
     init {
-        Native.resetCancel() // a cancelled note job earlier must not abort this recording's model loads
-        LiveTranscriber._state.value = LiveState(active = true)
+        Live._state.value = LiveState(active = true)
         Nerd.reset()
     }
 
@@ -107,7 +135,8 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
             // Throwable: an unsupported CPU fails in Native's initializer with an Error.
             Log.w(TAG, "tinyasr live failed", e)
             val reason = (e as? ExceptionInInitializerError)?.cause?.message ?: e.message
-            LiveTranscriber._state.update { it.copy(error = "Transkrypcja na żywo nie działa: $reason") }
+            Live._state.update { it.copy(error = "Transkrypcja na żywo nie działa: $reason") }
+            failed = true
             // The recording goes on; drop its audio here so the queue does not grow.
             while (!ended) ended = queue.take() === poison
         } finally {
@@ -128,7 +157,7 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
             workMs += SystemClock.elapsedRealtime() - t0
             fed += chunk.size
             text.apply(events.toString(Charsets.UTF_8))
-            LiveTranscriber._state.update {
+            Live._state.update {
                 it.copy(text = text.stamped.toString(), partial = text.partial, queued = queue.size)
             }
             if (last) return
@@ -142,7 +171,7 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
     override fun finish(): LiveTranscript {
         queue.put(poison)
         worker.join()
-        LiveTranscriber._state.update { it.copy(active = false, queued = 0, partial = "") }
-        return LiveTranscript(text.plain.toString().trim(), text.stamped.toString().trim())
+        Live._state.update { it.copy(active = false, queued = 0, partial = "") }
+        return LiveTranscript(text.stamped.toString().trim(), complete = !failed)
     }
 }

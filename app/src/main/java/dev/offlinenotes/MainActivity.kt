@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -153,11 +154,11 @@ class MainActivity : ComponentActivity() {
         val uri = FileProvider.getUriForFile(this, "$packageName.files", r.file)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/markdown"
-            putExtra(Intent.EXTRA_TEXT, r.note)
+            putExtra(Intent.EXTRA_TEXT, r.note ?: r.transcript)
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(send, "Udostępnij notatkę"))
+        startActivity(Intent.createChooser(send, if (r.note != null) "Udostępnij notatkę" else "Udostępnij transkrypcję"))
     }
 
     /** Shares the diagnostic report as text, e.g. to e-mail or a messenger. */
@@ -171,7 +172,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun copy(r: NoteResult) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note))
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("notatka", r.note ?: r.transcript))
         // Android 13+ shows its own confirmation.
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Skopiowano", Toast.LENGTH_SHORT).show()
     }
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val ui by vm.ui.collectAsState()
         val rec by RecordingService.state.collectAsState()
-        val live by LiveTranscriber.state.collectAsState()
+        val live by Live.state.collectAsState()
         val run by NoteRunner.state.collectAsState()
         var showSettings by remember { mutableStateOf(false) }
         var crashed by remember { mutableStateOf(CrashReport.pending(this)) }
@@ -200,8 +201,7 @@ class MainActivity : ComponentActivity() {
 
         // Re-read on download so the "get models" hint disappears once they are here.
         val modelsMissing = remember(ui.modelsVersion) {
-            Language.entries.none { it.llm.isReady(this) } ||
-                SpeechModel.all.none { it.isReady(this) }
+            SpeechModel.all.none { it.isReady(this) }
         }
 
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { pad ->
@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
 
                 ui.error?.let { ErrorBanner(it) }
                 run.error?.let { ErrorBanner(it) }
-                run.result?.let { ResultCard(it) }
+                run.result?.let { ResultCard(it, run.busy) }
 
                 RecordingsSection(ui, rec, run.busy, run.result, run.compressing)
                 Spacer(Modifier.height(8.dp))
@@ -362,7 +362,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 Icon(AppIcons.Stop, null)
                 Spacer(Modifier.width(8.dp))
-                Text("Zakończ i zrób notatkę")
+                Text("Zakończ")
             }
         }
     }
@@ -409,10 +409,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         Panel {
-            Text("Tworzę notatkę", style = MaterialTheme.typography.titleLarge, modifier = Modifier.fillMaxWidth())
+            Text(if (run.phases.any { it.key == "note" }) "Tworzę notatkę" else "Transkrybuję", style = MaterialTheme.typography.titleLarge, modifier = Modifier.fillMaxWidth())
             run.phases.forEach { PhaseRow(it, now) }
             Text(
-                "Możesz wygasić ekran: notatka powstaje dalej w tle.",
+                "Możesz wygasić ekran: praca trwa dalej w tle.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -610,11 +610,11 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ResultCard(r: NoteResult) {
+    private fun ResultCard(r: NoteResult, busy: Boolean) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = MaterialTheme.shapes.large, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Notatka gotowa", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text(if (r.note != null) "Notatka gotowa" else "Transkrypcja gotowa", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     IconButton(onClick = { share(r) }) { Icon(AppIcons.Share, "Udostępnij") }
                     IconButton(onClick = { copy(r) }) { Icon(AppIcons.Copy, "Kopiuj") }
                     IconButton(onClick = vm::clearResult) { Icon(AppIcons.Close, "Zamknij") }
@@ -622,7 +622,18 @@ class MainActivity : ComponentActivity() {
                 r.warnings.forEach {
                     Pill(null, "⚠ $it", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                 }
-                SelectionContainer { NoteText(r.note) }
+                if (r.note != null) SelectionContainer { NoteText(r.note) }
+                else {
+                    // Its own scroll area: an hour of talk would push everything else off the screen.
+                    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        SelectionContainer { Text(r.transcript, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                    FilledTonalButton(onClick = { vm.makeNote(r) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Icon(AppIcons.Notes, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Zrób notatkę (${r.lang.llm.label})")
+                    }
+                }
                 Text("Zapisano: ${r.file.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -678,8 +689,8 @@ class MainActivity : ComponentActivity() {
                     if (src is Source.NewRecording) "W jakim języku jest spotkanie?" else "W jakim języku jest nagranie?",
                     style = MaterialTheme.typography.titleLarge,
                 )
-                LanguageCard(Language.PL, "Polski", "Transkrypcja po polsku · notatkę pisze Bielik 1.5B", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
-                LanguageCard(Language.EN, "English", "English transcript · note by Gemma 3 1B", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
+                LanguageCard(Language.PL, "Polski", "Transkrypcja po polsku", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+                LanguageCard(Language.EN, "English", "English transcript", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
             }
         }
     }
@@ -718,18 +729,18 @@ class MainActivity : ComponentActivity() {
                 Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Tekst widać w trakcie spotkania")
                 Language.entries.forEach { l ->
                     ModelChoice(
-                        "Model na żywo: ${l.label}", SpeechModel.all, ui.liveModelIds.getValue(l), ui.modelsVersion,
+                        "Model na żywo: ${l.label}", SpeechModel.all.filter { it.forLive }, ui.liveModelIds.getValue(l), ui.modelsVersion,
                         { m -> vm.setLiveModel(l, m) }, enabled = ui.liveTranscription,
                     )
                 }
                 Toggle(
-                    ui.accurateFinalPass, vm::setAccurateFinalPass, "Dokładna transkrypcja po spotkaniu",
-                    "Jeszcze raz całe nagranie modelem dla plików; trwa dłużej", enabled = ui.liveTranscription,
+                    ui.accurateFinalPass, vm::setAccurateFinalPass, "Druga transkrypcja po spotkaniu",
+                    "Jeszcze raz całe nagranie modelem dla plików", enabled = ui.liveTranscription,
                 )
                 ModelChoice(
                     "Model dla plików", SpeechModel.all.filter { it.forFiles }, ui.fileModelId, ui.modelsVersion, vm::setFileModel,
                 )
-                Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po notatce", "Zostają notatka i transkrypcja")
+                Toggle(ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po transkrypcji", "Zostaje sama transkrypcja")
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(8.dp))
@@ -791,7 +802,7 @@ class MainActivity : ComponentActivity() {
     private fun ModelsList(ui: UiState) {
         // One row per model; Parakeet is four files downloaded as one.
         val rows = SpeechModel.all.map { Triple(it.id, it.label, it.files) } +
-            listOf(Models.bielik, Models.gemma).map { Triple(it.fileName, it.label, listOf(it)) }
+            listOf(Models.bielik, Models.gemma).map { Triple(it.fileName, "${it.label} · do notatek", listOf(it)) }
         rows.forEach { (key, label, files) ->
             val ready = remember(ui.modelsVersion) { files.all { it.isReady(this) } }
             val progress = ui.downloads[key]
@@ -816,8 +827,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Recordings kept in the app: compressed ones after a note, and WAVs whose
-     * note failed or was cancelled. Each can be made into a note again.
+     * Recordings kept in the app: compressed ones after a transcript, and WAVs whose
+     * transcription failed or was cancelled. Each can be transcribed again.
      */
     @Composable
     private fun RecordingsSection(ui: UiState, rec: RecState, busy: Boolean, lastResult: NoteResult?, compressing: File?) {
@@ -833,7 +844,7 @@ class MainActivity : ComponentActivity() {
             Text("Nagrania", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
             files.forEach { f ->
                 val packing = f == compressing
-                val noNote = f.extension == "wav" && !packing
+                val noText = f.extension == "wav" && !packing
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiaryContainer),
@@ -844,13 +855,13 @@ class MainActivity : ComponentActivity() {
                         Text(prettyName(f), style = MaterialTheme.typography.bodyLarge)
                         Text(
                             if (packing) "Kompresuję w tle…"
-                            else "%s · %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (noNote) " · bez notatki" else ""),
+                            else "%s · %.1f MB%s".format(f.extension.uppercase(), f.length() / 1e6, if (noText) " · bez transkrypcji" else ""),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (noNote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (noText) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(enabled = !busy && !rec.recording && !packing, onClick = { vm.requestLanguage(Source.Existing(f)) }) {
-                        Icon(AppIcons.Notes, "Zrób notatkę")
+                        Icon(AppIcons.Notes, "Transkrybuj")
                     }
                     IconButton(enabled = !busy && !packing, onClick = { toDelete = f }) { Icon(AppIcons.Delete, "Usuń") }
                 }
@@ -860,7 +871,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { toDelete = null },
                 title = { Text("Usunąć nagranie?") },
-                text = { Text("${prettyName(f)} zostanie trwale usunięte z telefonu. Notatki zostają.") },
+                text = { Text("${prettyName(f)} zostanie trwale usunięte z telefonu. Transkrypcje i notatki zostają.") },
                 confirmButton = { TextButton(onClick = { vm.deleteRecording(f); toDelete = null }) { Text("Usuń") } },
                 dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Anuluj") } },
             )

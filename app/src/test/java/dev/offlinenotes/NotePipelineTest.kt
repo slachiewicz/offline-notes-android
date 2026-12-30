@@ -3,8 +3,32 @@ package dev.offlinenotes
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 class NotePipelineTest {
+
+    private val transcript = NoteResult("[00:00:01] Dzień dobry.\n[00:00:03] Zaczynamy.", File("t.md"), Language.PL)
+
+    @Test
+    fun `a transcript is saved without a note`() {
+        assertEquals(
+            "## Transkrypcja\n\n[00:00:01] Dzień dobry.\n[00:00:03] Zaczynamy.\n",
+            NotePipeline.markdown(transcript),
+        )
+    }
+
+    @Test
+    fun `a note goes above the transcript with its warnings`() {
+        assertEquals(
+            "## Streszczenie\nTest.\n\n> ⚠ Uwaga\n\n## Transkrypcja\n\n[00:00:01] Dzień dobry.\n[00:00:03] Zaczynamy.\n",
+            NotePipeline.markdown(transcript.copy(note = "## Streszczenie\nTest.", warnings = listOf("Uwaga"))),
+        )
+    }
+
+    @Test
+    fun `the note model reads the transcript without timestamps`() {
+        assertEquals("Dzień dobry.\nZaczynamy.", NotePipeline.plainText(transcript.transcript))
+    }
 
     @Test
     fun `misspelled heading becomes the expected one`() {

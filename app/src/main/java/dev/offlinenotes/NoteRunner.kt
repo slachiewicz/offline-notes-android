@@ -18,17 +18,18 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CancellationException
 
-/** One note to make: either audio to transcribe, or a transcript made live. */
+/** One job: audio to transcribe, a transcript made live to save, or a note to write for a saved transcript. */
 data class NoteRequest(
     val lang: Language,
     val audio: Uri? = null,
     val speech: SpeechModel? = null,
     val live: LiveTranscript? = null,
-    val recording: File? = null,      // an in-app recording to compress or delete once the note exists
+    val noteFor: NoteResult? = null,
+    val recording: File? = null,      // an in-app recording to compress or delete once the transcript exists
     val deleteRecording: Boolean = false,
 )
 
-/** One stage of making a note, as shown in the list on screen. */
+/** One stage of a job, as shown in the list on screen. */
 data class Phase(
     val key: String,
     val title: String,
@@ -46,7 +47,7 @@ data class RunState(
     val liveText: String = "",
     val result: NoteResult? = null,
     val error: String? = null,
-    /** Recording being compressed in the background after its note, or null. */
+    /** Recording being compressed in the background after its transcript, or null. */
     val compressing: File? = null,
 )
 
@@ -78,15 +79,15 @@ object NoteRunner {
     fun start(ctx: Context, req: NoteRequest): Boolean {
         if (_state.value.busy) return false
         val app = ctx.applicationContext
-        _state.value = RunState(busy = true, phases = phasesFor(req), compressing = _state.value.compressing)
+        // The transcript stays on screen while its note is written, or if that fails.
+        _state.value = RunState(busy = true, phases = phasesFor(req), result = req.noteFor, compressing = _state.value.compressing)
         Nerd.reset()
         Native.resetCancel()
         hold(app)
-        preloadLlm(app, req.lang) // overlaps decoding and transcription
         job = scope.launch {
             try {
                 val note = make(app, req)
-                // The note is shown at once; the recording is compressed after it, in the
+                // The result is shown at once; the recording is compressed after it, in the
                 // background, so the user does not wait for that.
                 _state.update { it.copy(result = note) }
                 storeRecording(app, req, note)
@@ -111,27 +112,6 @@ object NoteRunner {
         return true
     }
 
-    /**
-     * Starts loading [lang]'s note model in the background, so it is ready when the
-     * transcript is: loading Bielik took about 6 s of every note. Called when a job
-     * starts and when a recording stops (live text is still being finished then).
-     */
-    fun preloadLlm(ctx: Context, lang: Language) {
-        val m = lang.llm
-        if (!m.isReady(ctx)) return
-        val path = m.file(ctx).path
-        kotlin.concurrent.thread(name = "llm-preload", isDaemon = true) {
-            try {
-                val ms = Native.llmPreload(path)
-                Log.i(TAG, "llm preload ${m.fileName}: $ms ms")
-                if (ms > 0) Nerd.set("LLM: wczytany z wyprzedzeniem", "$ms ms")
-            } catch (e: Throwable) {
-                // Unsupported CPU or a missing library: generate() reports it properly later.
-                Log.w(TAG, "llm preload failed", e)
-            }
-        }
-    }
-
     fun cancel() {
         Native.cancel() // stops Whisper or the LLM mid-run
         job?.cancel()   // stops decoding and the stages between native calls
@@ -139,13 +119,11 @@ object NoteRunner {
 
     fun clear() = _state.update { if (it.busy) it else RunState(compressing = it.compressing) }
 
-    /** The stages this request goes through; a live transcript skips decoding and transcription. */
-    private fun phasesFor(req: NoteRequest): List<Phase> = buildList {
-        if (req.speech != null || req.live == null) {
-            add(Phase("decode", "Dekodowanie nagrania"))
-            add(Phase("transcribe", "Transkrypcja"))
-        }
-        add(Phase("note", "Notatka (${req.lang.llm.label})"))
+    /** The stages this request goes through; a live transcript is only saved. */
+    private fun phasesFor(req: NoteRequest): List<Phase> = when {
+        req.noteFor != null -> listOf(Phase("note", "Notatka (${req.lang.llm.label})"))
+        req.live != null -> emptyList()
+        else -> listOf(Phase("decode", "Dekodowanie nagrania"), Phase("transcribe", "Transkrypcja"))
     }
 
     /** Marks [key] as the running stage, and every stage before it as done. */
@@ -202,20 +180,20 @@ object NoteRunner {
             }
         }
         Log.i(
-            TAG, "note start: lang=$lang speech=${req.speech?.id} live=${req.live != null} " +
+            TAG, "job start: lang=$lang speech=${req.speech?.id} live=${req.live != null} note=${req.noteFor != null} " +
                 "audio=${req.audio} llm=${lang.llm.fileName} cpu=${BuildConfig.CPU_TARGET} threads=${CpuInfo.threads}",
         )
         val pipeline = NotePipeline(ctx)
-        if (req.speech == null && req.live != null) {
-            pipeline.fromTranscript(req.live.plain, req.live.timestamped, lang, onStep)
-        } else {
-            pipeline.run(req.audio ?: error("Brak nagrania"), lang, req.speech ?: error("Brak modelu mowy"), onStep)
+        when {
+            req.noteFor != null -> pipeline.addNote(req.noteFor, onStep)
+            req.live != null -> pipeline.saveTranscript(req.live.timestamped, lang)
+            else -> pipeline.transcribe(req.audio ?: error("Brak nagrania"), lang, req.speech ?: error("Brak modelu mowy"), onStep)
         }
     }
 
     /**
-     * After the note is saved: delete the WAV, or compress it to Opus in its own
-     * job, which a cancel of the note does not stop. A failed run never gets here,
+     * After the transcript is saved: delete the WAV, or compress it to Opus in its own
+     * job, which a cancel does not stop. A failed run never gets here,
      * so its WAV stays for a retry from the recordings list.
      */
     private fun storeRecording(ctx: Context, req: NoteRequest, note: NoteResult) {
@@ -227,7 +205,7 @@ object NoteRunner {
         if (!wav.exists() || wav.extension != "wav") return
         hold(ctx)
         _state.update { it.copy(compressing = wav) }
-        scope.launch { // the object's scope, not the note job: cancelling the note does not stop this
+        scope.launch { // the object's scope, not the job's: a cancel does not stop this
             val warning = try {
                 AudioCompressor.compress(wav)
                 wav.delete()

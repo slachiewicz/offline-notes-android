@@ -13,9 +13,12 @@ interface Asr : AutoCloseable {
      * Transcribes [samples] (16 kHz mono) into "[hh:mm:ss] text" lines, stamped
      * from [offsetSec], the start of these samples in the recording. [context]
      * is the end of the transcript so far, for engines that take a prompt.
-     * [live] trades accuracy for speed where the engine offers a choice.
+     * Called window after window, with no gaps between them.
      */
-    fun transcribe(samples: FloatArray, offsetSec: Long, context: String, live: Boolean): String
+    fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String
+
+    /** Lines still held back after the last window, from an engine that reads across windows. */
+    fun finish(): String = ""
 
     /** Percent done of the [transcribe] call in progress, or -1 if the engine does not say. */
     fun progress(): Int
@@ -30,8 +33,10 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     abstract val windowSec: Int
     abstract fun open(ctx: Context, lang: Language, threads: Int): Asr
 
-    /** Live transcription during a recording; chunked at pauses unless the model streams. */
-    open fun liveSink(ctx: Context, lang: Language): LiveSink = LiveTranscriber(ctx, this, lang)
+    /** Whether the model streams, so it can write live text during a recording. */
+    open val forLive = false
+    open fun liveSink(ctx: Context, lang: Language): LiveSink =
+        throw UnsupportedOperationException("$label działa tylko na plikach")
 
     /** False for a model that only does live text. */
     open val forFiles = true
@@ -55,6 +60,7 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     data object Nemotron : SpeechModel("nemotron-3.5-streaming", "Nemotron 3.5 Streaming (NVIDIA, na żywo)", Models.nemotronFiles) {
         override val windowSec = 60
         override val forFiles = false
+        override val forLive = true
         override fun open(ctx: Context, lang: Language, threads: Int): Asr =
             throw UnsupportedOperationException("Nemotron działa tylko na żywo")
         override fun liveSink(ctx: Context, lang: Language): LiveSink = StreamingTranscriber(ctx, this, lang)
@@ -70,16 +76,17 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
         "tinyasr", "tinyasr (Telegram, mały i szybki)",
         listOf(Models.tinyasrPolish, Models.tinyasrEnglish, Models.tinyasrVad),
     ) {
-        // It cuts at pauses itself. The window bounds the audio held in memory; a
-        // sentence that runs across its end is transcribed as two.
-        override val windowSec = 180
+        // It reads across windows and cuts at pauses itself; the window only bounds
+        // the audio held in memory.
+        override val windowSec = 60
+        override val forLive = true
         override fun open(ctx: Context, lang: Language, threads: Int): Asr = TinyasrAsr(ctx, lang)
         override fun liveSink(ctx: Context, lang: Language): LiveSink = TinyasrTranscriber(ctx, lang)
     }
 
     companion object {
         val all: List<SpeechModel> by lazy {
-            listOf(Whisper(Models.whisperSmall), Whisper(Models.whisperTurbo), Tinyasr, Parakeet, Nemotron)
+            listOf(Tinyasr, Whisper(Models.whisperTurbo), Parakeet, Nemotron)
         }
         fun byId(id: String?): SpeechModel? = all.firstOrNull { it.id == id }
     }
@@ -88,9 +95,9 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
 private class WhisperAsr(path: String, private val lang: Language, private val threads: Int) : Asr {
     private val handle = Native.whisperOpen(path)
 
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String, live: Boolean): String =
+    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String =
         Native.whisperChunk(
-            handle, samples, lang.whisperCode, threads, context.takeLast(200).toByteArray(), offsetSec, if (live) 1 else 2,
+            handle, samples, lang.whisperCode, threads, context.takeLast(200).toByteArray(), offsetSec, 2,
         ).toString(Charsets.UTF_8)
 
     override fun progress() = Native.whisperProgress()
@@ -126,7 +133,7 @@ internal class ParakeetAsr(ctx: Context, threads: Int) : Asr {
         )
     }
 
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String, live: Boolean): String {
+    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, SAMPLE_RATE)
