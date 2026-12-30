@@ -69,9 +69,8 @@ splits a word, and Whisper gets the end of the text so far as a prompt. The
 decoded audio goes to a temporary file (115 MB per hour), not to memory, so the
 length of the meeting does not matter.
 
-The app has no list of saved texts yet: a transcript or note can be read, shared
-or turned into a note only while its card is on screen. After that, a recording
-that was kept can be transcribed again.
+The "Transkrypcje" list shows every saved transcript. A tap opens it, to read, copy
+or share it, or to make a note from it later.
 
 ## Live transcription
 

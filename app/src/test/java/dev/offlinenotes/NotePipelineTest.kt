@@ -26,6 +26,30 @@ class NotePipelineTest {
     }
 
     @Test
+    fun `a saved file is read back as it was`() {
+        val withNote = transcript.copy(note = "## Streszczenie\nTest.\n\n## Transkrypcja\nomówiona", warnings = listOf("Uwaga", "Druga"))
+        for (r in listOf(transcript, withNote, transcript.copy(lang = Language.EN), transcript.copy(warnings = listOf("Uwaga"))))
+            assertEquals(r, NotePipeline.parse(NotePipeline.markdown(r), r.file))
+    }
+
+    @Test
+    fun `a note saved by an earlier build opens too`() {
+        val r = NotePipeline.parse("## Summary\nTest.\n\n\n## Transcript\n\n[00:00:01] Hello.\n", File("t.md"))
+        assertEquals(NoteResult("[00:00:01] Hello.", File("t.md"), Language.EN, note = "## Summary\nTest."), r)
+    }
+
+    @Test
+    fun `a warning of two lines is saved as one`() {
+        val r = transcript.copy(warnings = listOf("Nie udało się\nskompresować"))
+        assertEquals(listOf("Nie udało się skompresować"), NotePipeline.parse(NotePipeline.markdown(r), r.file)?.warnings)
+    }
+
+    @Test
+    fun `a file without a transcript is not listed`() {
+        assertEquals(null, NotePipeline.parse("## Streszczenie\nTest.", File("t.md")))
+    }
+
+    @Test
     fun `the note model reads the transcript without timestamps`() {
         assertEquals("Dzień dobry.\nZaczynamy.", NotePipeline.plainText(transcript.transcript))
     }

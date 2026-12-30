@@ -32,6 +32,9 @@ data class NoteResult(
     val warnings: List<String> = emptyList(),
 )
 
+/** A saved transcript as the list shows it, without holding its whole text. */
+data class SavedText(val file: File, val lang: Language, val hasNote: Boolean, val preview: String)
+
 /**
  * Audio → transcript (see [SpeechModel]), and on request transcript → note
  * (Bielik for Polish, Gemma for English). Long transcripts are split into parts
@@ -111,7 +114,7 @@ class NotePipeline(private val ctx: Context) {
     /** Saves a finished transcript, made live or from a file, as the result of the job. */
     fun saveTranscript(timestamped: String, lang: Language): NoteResult {
         check(timestamped.isNotBlank()) { "Transkrypcja jest pusta: nagranie jest ciche albo za krótkie" }
-        val dir = File(ctx.filesDir, "notes").apply { mkdirs() }
+        val dir = savedDir(ctx).apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.ROOT).format(Date())
         return NoteResult(timestamped, File(dir, "$stamp.md"), lang).also { write(it) }
     }
@@ -244,11 +247,42 @@ class NotePipeline(private val ctx: Context) {
         /** The saved file: the note, if there is one, above the transcript. */
         fun markdown(r: NoteResult): String = buildString {
             if (r.note != null) append(r.note).append("\n\n")
-            r.warnings.forEach { append("> ⚠ ").append(it).append('\n') }
+            r.warnings.forEach { append(WARNING).append(it.replace('\n', ' ')).append('\n') }
             if (isNotEmpty()) append('\n')
-            append("## ").append(if (r.lang == Language.PL) "Transkrypcja" else "Transcript")
+            append("## ").append(heading(r.lang))
             append("\n\n").append(r.transcript).append('\n')
         }
+
+        private fun heading(lang: Language) = if (lang == Language.PL) "Transkrypcja" else "Transcript"
+
+        /** Reads back what [markdown] wrote; null for a file without a transcript. */
+        fun parse(text: String, file: File): NoteResult? {
+            val lines = text.lines()
+            // The last heading: transcript lines start with a time, and a note may use the same heading.
+            val at = lines.indexOfLast { l -> Language.entries.any { l == "## ${heading(it)}" } }
+            if (at < 0) return null
+            val above = lines.take(at).dropLastWhile { it.isBlank() }
+            val warnings = above.takeLastWhile { it.startsWith(WARNING) }
+            return NoteResult(
+                transcript = lines.drop(at + 1).joinToString("\n").trim(),
+                file = file,
+                lang = Language.entries.first { lines[at] == "## ${heading(it)}" },
+                note = above.dropLast(warnings.size).joinToString("\n").trim().ifEmpty { null },
+                warnings = warnings.map { it.removePrefix(WARNING) },
+            )
+        }
+
+        private fun savedDir(ctx: Context) = File(ctx.filesDir, "notes")
+
+        /** Saved transcripts, the newest first. Reads the files, so not for the main thread. */
+        fun saved(ctx: Context): List<SavedText> =
+            (savedDir(ctx).listFiles() ?: emptyArray()).filter { it.extension == "md" }.sortedByDescending { it.name }
+                .mapNotNull { f ->
+                    val r = runCatching { parse(f.readText(), f) }.getOrNull() ?: return@mapNotNull null
+                    SavedText(f, r.lang, r.note != null, plainText(r.transcript.take(300)).replace('\n', ' ').take(120))
+                }
+
+        private const val WARNING = "> ⚠ "
 
         private fun truncatedWarning(lang: Language) =
             if (lang == Language.PL) "Notatka doszła do limitu długości i może być ucięta"

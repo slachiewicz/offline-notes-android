@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Audio waiting for the user to say which language the meeting was in. */
@@ -141,6 +142,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val speech = fileModel().takeIf { it.isReady(ctx) }
                 ?: SpeechModel.all.firstOrNull { it.forFiles && it.isReady(ctx) } ?: fileModel()
             start(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
+        }
+    }
+
+    /** Opens a transcript from the list of saved ones. */
+    fun open(t: SavedText) {
+        _ui.update { it.copy(error = null) }
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { NotePipeline.parse(t.file.readText(), t.file) }.getOrNull() }
+            if (r == null) _ui.update { it.copy(error = "Nie udało się otworzyć ${t.file.name}") } else NoteRunner.show(r)
         }
     }
 
