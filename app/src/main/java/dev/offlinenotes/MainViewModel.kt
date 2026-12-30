@@ -52,7 +52,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _ui = MutableStateFlow(
         UiState().let { d ->
-            d.copy(fileModelId = prefs.getString("fileModel", null) ?: d.fileModelId)
+            // A model chosen earlier may be gone from the app.
+            d.copy(fileModelId = SpeechModel.byId(prefs.getString("fileModel", null))?.id ?: d.fileModelId)
         },
     )
     val ui: StateFlow<UiState> = _ui

@@ -8,9 +8,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
 
 /** Progress events the UI shows while a transcript or a note is being made. */
 sealed interface Step {
@@ -47,9 +44,9 @@ class NotePipeline(private val ctx: Context) {
     private var truncated = false // a part of the note reached the token limit
 
     /**
-     * Decodes [audio] to a temporary PCM file, transcribes it in windows of one to
-     * three minutes on one open model, then saves the transcript. Memory stays flat
-     * whatever the length of the meeting.
+     * Decodes [audio] to a temporary PCM file, transcribes it in windows of a minute
+     * on one open model, then saves the transcript. Memory stays flat whatever the
+     * length of the meeting.
      */
     fun transcribe(audio: Uri, lang: Language, speech: SpeechModel, onStep: (Step) -> Unit): NoteResult {
         check(speech.isReady(ctx)) { "Najpierw pobierz model ${speech.label}" }
@@ -68,41 +65,20 @@ class NotePipeline(private val ctx: Context) {
             Nerd.set("Audio", "%.1f s".format(total / SAMPLE_RATE.toFloat()))
             val tStart = SystemClock.elapsedRealtime()
             onStep(Step.Transcribing(0, ""))
-            // A window is up to 3 minutes, so between windows the bar would stand
-            // still; this thread moves it with the model's own progress meanwhile
-            // (Whisper reports it; the one-minute windows of the others do not need it).
-            val window = AtomicReference(0L to 0L) // start, length in samples
-            val running = AtomicBoolean(true)
-            val ticker = thread(name = "asr-progress") {
-                while (running.get()) {
-                    try {
-                        Thread.sleep(500)
-                        val (start, len) = window.get()
-                        val done = start + len * asr.progress().coerceIn(0, 100) / 100
-                        Nerd.set("Mowa: tempo", Nerd.speed(done * 1000 / SAMPLE_RATE, SystemClock.elapsedRealtime() - tStart))
-                        onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
-                    } catch (_: Throwable) {
-                        // Cancelled, or the job ended; the next loop check stops the thread.
-                    }
-                }
-            }
             try {
                 windows.forEach { samples, start ->
-                    window.set(start to samples.size.toLong())
                     val t0 = SystemClock.elapsedRealtime()
-                    val out = asr.transcribe(samples, start / SAMPLE_RATE, plainText(stamped.toString()).takeLast(200))
+                    val out = asr.transcribe(samples, start / SAMPLE_RATE)
                     val ms = SystemClock.elapsedRealtime() - t0
                     Log.i(TAG, "${speech.id}: %.1f s of audio in %d ms".format(samples.size / SAMPLE_RATE.toFloat(), ms))
                     Nerd.set("Mowa: ostatnie okno", "%.1f s audio w %.1f s".format(samples.size / SAMPLE_RATE.toFloat(), ms / 1000f))
-                    synchronized(stamped) { appendLines(out, stamped) }
+                    appendLines(out, stamped)
                     val done = start + samples.size
-                    onStep(Step.Transcribing((100 * done / total).toInt(), synchronized(stamped) { stamped.toString() }))
+                    Nerd.set("Mowa: tempo", Nerd.speed(done * 1000 / SAMPLE_RATE, SystemClock.elapsedRealtime() - tStart))
+                    onStep(Step.Transcribing((100 * done / total).toInt(), stamped.toString()))
                 }
-                val rest = asr.finish()
-                synchronized(stamped) { appendLines(rest, stamped) }
+                appendLines(asr.finish(), stamped)
             } finally {
-                running.set(false)
-                ticker.join()
                 asr.close()
             }
             return saveTranscript(stamped.toString().trim(), lang)

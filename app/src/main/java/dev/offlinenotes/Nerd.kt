@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 
 /**
- * Stats for nerds: what Whisper and the LLM are doing, as label → value rows in
+ * Stats for nerds: what the speech model and the LLM are doing, as label → value rows in
  * the order they were first set. The pipeline and the live transcriber write
  * them; the UI shows them next to the device rows from [device].
  */

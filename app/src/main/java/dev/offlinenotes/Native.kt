@@ -66,29 +66,6 @@ object Native {
     /** Clears the cancel flag; called once when a job or a recording starts. */
     external fun resetCancel()
 
-    /** Opens a Whisper model; returns a handle for [whisperChunk]. */
-    external fun whisperOpen(modelPath: String): Long
-
-    /**
-     * Transcribes one chunk; lines are stamped relative to the start of the
-     * recording. [beamSize] 1 is greedy, more is beam search.
-     * Throws CancellationException after [cancel].
-     */
-    external fun whisperChunk(
-        handle: Long,
-        samples: FloatArray,
-        language: String,
-        threads: Int,
-        prompt: ByteArray,
-        offsetSec: Long,
-        beamSize: Int,
-    ): ByteArray
-
-    external fun whisperClose(handle: Long)
-
-    /** Percent done of the [whisperChunk] call in progress, 0..100. */
-    external fun whisperProgress(): Int
-
     /**
      * Opens a tinyasr language pack with its voice activity detector; returns a
      * handle for [tinyasrFileOpen] and [tinyasrLiveOpen].

@@ -38,14 +38,6 @@ data class ModelFile(
 }
 
 object Models {
-    val whisperTurbo = ModelFile(
-        fileName = "ggml-large-v3-turbo-q5_0.bin",
-        repo = "ggerganov/whisper.cpp",
-        revision = "5359861c739e955e79d9a303bcbc70fb988958b1",
-        sizeBytes = 574_041_195,
-        sha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-        label = "Whisper large-v3-turbo (dokładny)",
-    )
     // Q4_0, not Q5_K_M: on a SM8850 (2026-12-19) it noted the same 2,043-token
     // transcript in about 17 s against 32 s, and Q5_K_M's note there named Office
     // 365 and SharePoint, which the meeting never mentioned.
@@ -104,7 +96,10 @@ object Models {
     /** Deletes the downloads of models the app no longer has. */
     fun deleteRetired(ctx: Context) {
         val dir = File(ctx.filesDir, "models")
-        listOf("ggml-small-q5_1.bin", "ggml-small-q5_1.bin.part").forEach { File(dir, it).delete() }
+        listOf("ggml-small-q5_1.bin", "ggml-large-v3-turbo-q5_0.bin").forEach {
+            File(dir, it).delete()
+            File(dir, "$it.part").delete()
+        }
         File(dir, "nemotron-3.5-asr-streaming-560ms").deleteRecursively()
     }
 

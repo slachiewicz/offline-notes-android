@@ -1,4 +1,4 @@
-// JNI bridge: speech-to-text with whisper.cpp and note generation with llama.cpp.
+// JNI bridge: note generation with llama.cpp; tinyasr_jni.cpp has the speech-to-text.
 // Everything runs on the device; nothing here opens a network connection.
 
 #include <jni.h>
@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <mutex>
 #include <cstring>
 #include <string>
@@ -15,14 +14,11 @@
 
 #include "jni_util.h"
 #include "llama.h"
-#include "whisper.h"
 
 #define TAG "offlinenotes"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
 std::atomic<bool> g_cancel{false};
-// Percent of the current whisper_full call, for a progress bar on long windows.
-static std::atomic<int> g_whisper_progress{0};
 
 namespace {
 
@@ -81,7 +77,7 @@ std::once_flag g_backend_once;
 
 // The note model, kept loaded between generate() calls of one note job: a long
 // meeting is noted in parts and merged, and loading Bielik took about 6 s each
-// time. llmPreload() loads it while Whisper or Parakeet is still transcribing;
+// time. llmPreload() can load it ahead;
 // g_llm_mutex is held while loading, so generate() waits for a preload in
 // flight instead of loading a second copy. llmRelease() frees it after the job.
 std::mutex g_llm_mutex;
@@ -106,14 +102,6 @@ llama_model *load_llm_locked(const std::string &path, llama_progress_callback cb
     return g_llm;
 }
 
-// "[hh:mm:ss] " for a time in seconds.
-std::string stamp(int64_t t) {
-    char ts[32];
-    snprintf(ts, sizeof ts, "[%02lld:%02lld:%02lld] ", (long long) (t / 3600), (long long) (t / 60 % 60),
-             (long long) (t % 60));
-    return ts;
-}
-
 }  // namespace
 
 // The cancel flag is shared by every native call. Kotlin clears it once when a
@@ -131,83 +119,7 @@ Java_dev_offlinenotes_Native_resetCancel(JNIEnv *, jobject) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_offlinenotes_Native_systemInfo(JNIEnv *env, jobject) {
-    return env->NewStringUTF(whisper_print_system_info());
-}
-
-// ---------------------------------------------------------------------------
-// Whisper: one context kept open for a whole recording or file, fed with
-// chunks (cut at pauses when live, or windows of a few minutes for a file),
-// so memory does not grow with the length of the meeting.
-// ---------------------------------------------------------------------------
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_dev_offlinenotes_Native_whisperOpen(JNIEnv *env, jobject, jstring jModel) {
-    const std::string model = to_std(env, jModel);
-    whisper_context_params cparams = whisper_context_default_params();
-    cparams.use_gpu = false;
-    whisper_context *ctx = whisper_init_from_file_with_params(model.c_str(), cparams);
-    if (!ctx) throw_java(env, "java/lang/IllegalStateException", "Cannot load Whisper model: " + model);
-    return reinterpret_cast<jlong>(ctx);
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_dev_offlinenotes_Native_whisperProgress(JNIEnv *, jobject) {
-    return g_whisper_progress.load();
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_dev_offlinenotes_Native_whisperClose(JNIEnv *, jobject, jlong handle) {
-    if (handle) whisper_free(reinterpret_cast<whisper_context *>(handle));
-}
-
-// Transcribes one chunk; returns lines stamped with absolute time
-// (offsetSec is where the chunk starts in the recording).
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_offlinenotes_Native_whisperChunk(JNIEnv *env, jobject, jlong handle, jfloatArray jSamples, jstring jLang,
-                                          jint threads, jbyteArray jPrompt, jlong offsetSec, jint beamSize) {
-    auto *ctx = reinterpret_cast<whisper_context *>(handle);
-    const std::string lang = to_std(env, jLang);
-    const std::string prompt = bytes_to_std(env, jPrompt);
-
-    whisper_full_params p = whisper_full_default_params(beamSize > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
-    if (beamSize > 1) p.beam_search.beam_size = beamSize;
-    p.n_threads = threads;
-    p.abort_callback = [](void *) { return g_cancel.load(); };
-    p.abort_callback_user_data = nullptr;
-    g_whisper_progress = 0;
-    p.progress_callback = [](whisper_context *, whisper_state *, int progress, void *) { g_whisper_progress = progress; };
-    p.progress_callback_user_data = nullptr;
-    p.language = lang.c_str();
-    p.detect_language = false;
-    p.translate = false;
-    p.print_progress = false;
-    p.print_realtime = false;
-    p.print_timestamps = false;
-    p.print_special = false;
-    p.no_context = true;
-    p.suppress_blank = true;
-    p.suppress_nst = true;
-    // The tail of the text so far keeps names and spelling consistent across chunks.
-    p.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
-
-    jfloat *samples = env->GetFloatArrayElements(jSamples, nullptr);
-    const jsize n_samples = env->GetArrayLength(jSamples);
-    const int rc = whisper_full(ctx, p, samples, n_samples);
-    env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
-    if (rc != 0) {
-        if (g_cancel) throw_java(env, "java/util/concurrent/CancellationException", "Transcription cancelled");
-        else throw_java(env, "java/lang/IllegalStateException", "whisper_full failed: " + std::to_string(rc));
-        return nullptr;
-    }
-
-    std::string out;
-    const int n = whisper_full_n_segments(ctx);
-    for (int i = 0; i < n; ++i) {
-        out += stamp(offsetSec + whisper_full_get_segment_t0(ctx, i) / 100);
-        out += whisper_full_get_segment_text(ctx, i);
-        out += '\n';
-    }
-    return std_to_bytes(env, out);
+    return env->NewStringUTF(llama_print_system_info());
 }
 
 // ---------------------------------------------------------------------------

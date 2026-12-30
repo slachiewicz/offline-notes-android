@@ -115,7 +115,7 @@ object NoteRunner {
     }
 
     fun cancel() {
-        Native.cancel() // stops Whisper or the LLM mid-run
+        Native.cancel() // stops tinyasr or the LLM mid-run
         job?.cancel()   // stops decoding and the stages between native calls
     }
 

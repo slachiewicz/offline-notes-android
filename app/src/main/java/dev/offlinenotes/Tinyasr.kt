@@ -77,7 +77,7 @@ private fun openTinyasr(ctx: Context, lang: Language): Long {
 internal class TinyasrAsr(ctx: Context, lang: Language) : Asr {
     private val model = openTinyasr(ctx, lang)
     private val file = try {
-        Native.tinyasrFileOpen(model, lang.whisperCode)
+        Native.tinyasrFileOpen(model, lang.code)
     } catch (e: Throwable) {
         Native.tinyasrClose(model)
         throw e
@@ -85,7 +85,7 @@ internal class TinyasrAsr(ctx: Context, lang: Language) : Asr {
     private val sentences = TinySentences()
 
     /** The words carry their time in the recording already, so [offsetSec] is not needed. */
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String) = read(samples, last = false)
+    override fun transcribe(samples: FloatArray, offsetSec: Long) = read(samples, last = false)
     override fun finish() = read(FloatArray(0), last = true)
 
     private fun read(samples: FloatArray, last: Boolean): String {
@@ -93,7 +93,6 @@ internal class TinyasrAsr(ctx: Context, lang: Language) : Asr {
         return sentences.add(TinyWord.parse(JSONArray(json)), last)
     }
 
-    override fun progress() = -1
     override fun close() {
         Native.tinyasrFileClose(file)
         Native.tinyasrClose(model)
@@ -128,7 +127,7 @@ internal class TinyasrTranscriber(ctx: Context, private val lang: Language) : Li
         try {
             val t = SystemClock.elapsedRealtime()
             model = openTinyasr(app, lang)
-            session = Native.tinyasrLiveOpen(model, lang.whisperCode)
+            session = Native.tinyasrLiveOpen(model, lang.code)
             Nerd.set("Mowa", "${SpeechModel.Tinyasr.label}, wczytany w ${SystemClock.elapsedRealtime() - t} ms")
             run(session)
         } catch (e: Throwable) {

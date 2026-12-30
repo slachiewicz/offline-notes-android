@@ -11,17 +11,13 @@ import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 interface Asr : AutoCloseable {
     /**
      * Transcribes [samples] (16 kHz mono) into "[hh:mm:ss] text" lines, stamped
-     * from [offsetSec], the start of these samples in the recording. [context]
-     * is the end of the transcript so far, for engines that take a prompt.
+     * from [offsetSec], the start of these samples in the recording.
      * Called window after window, with no gaps between them.
      */
-    fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String
+    fun transcribe(samples: FloatArray, offsetSec: Long): String
 
     /** Lines still held back after the last window, from an engine that reads across windows. */
     fun finish(): String = ""
-
-    /** Percent done of the [transcribe] call in progress, or -1 if the engine does not say. */
-    fun progress(): Int
 }
 
 /** A speech model the user can pick for files: what to download, and how to open it. */
@@ -32,11 +28,6 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     /** Seconds of audio per call when transcribing a whole file; cuts fall in the quietest spot. */
     abstract val windowSec: Int
     abstract fun open(ctx: Context, lang: Language, threads: Int): Asr
-
-    class Whisper(val file: ModelFile) : SpeechModel(file.fileName, file.label, listOf(file)) {
-        override val windowSec = 180
-        override fun open(ctx: Context, lang: Language, threads: Int): Asr = WhisperAsr(file.file(ctx).path, lang, threads)
-    }
 
     data object Parakeet : SpeechModel("parakeet-tdt-0.6b-v3", "Parakeet v3 (NVIDIA, szybki)", Models.parakeetFiles) {
         // The encoder attends over the whole window; a minute keeps its memory modest.
@@ -62,28 +53,16 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
 
     companion object {
         val all: List<SpeechModel> by lazy {
-            listOf(Tinyasr, Whisper(Models.whisperTurbo), Parakeet)
+            listOf(Tinyasr, Parakeet)
         }
         fun byId(id: String?): SpeechModel? = all.firstOrNull { it.id == id }
     }
 }
 
-private class WhisperAsr(path: String, private val lang: Language, private val threads: Int) : Asr {
-    private val handle = Native.whisperOpen(path)
-
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String =
-        Native.whisperChunk(
-            handle, samples, lang.whisperCode, threads, context.takeLast(200).toByteArray(), offsetSec, 2,
-        ).toString(Charsets.UTF_8)
-
-    override fun progress() = Native.whisperProgress()
-    override fun close() = Native.whisperClose(handle)
-}
-
 /**
  * NVIDIA Parakeet TDT 0.6B v3 through sherpa-onnx. It detects the language
  * itself (25 European ones, Polish and English among them), adds punctuation,
- * and is not autoregressive like Whisper, so a chunk costs one encoder pass.
+ * and is not autoregressive, so a chunk costs one encoder pass.
  */
 internal class ParakeetAsr(ctx: Context, threads: Int) : Asr {
     private val recognizer: OfflineRecognizer
@@ -109,7 +88,7 @@ internal class ParakeetAsr(ctx: Context, threads: Int) : Asr {
         )
     }
 
-    override fun transcribe(samples: FloatArray, offsetSec: Long, context: String): String {
+    override fun transcribe(samples: FloatArray, offsetSec: Long): String {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, SAMPLE_RATE)
@@ -121,13 +100,12 @@ internal class ParakeetAsr(ctx: Context, threads: Int) : Asr {
         }
     }
 
-    override fun progress() = -1
     override fun close() = recognizer.release()
 
     companion object {
         /**
          * Splits the result into sentences, each stamped with the time of its
-         * first token, so the transcript looks like Whisper's.
+         * first token, so the transcript looks like tinyasr's.
          */
         fun toLines(text: String, tokens: Array<String>, times: FloatArray, offsetSec: Long): String {
             if (text.isBlank()) return ""

@@ -25,7 +25,7 @@ class App : Application() {
  * A report the user can share after the app dies, for phones where adb is not
  * an option. It covers three ways to die:
  * - a Kotlin exception, caught by the default handler and written to disk;
- * - a native crash (SIGSEGV, SIGILL in Whisper or llama) or an out-of-memory
+ * - a native crash (SIGSEGV, SIGILL in tinyasr or llama) or an out-of-memory
  *   kill, which no handler sees: Android reports those on the next start
  *   through [ActivityManager.getHistoricalProcessExitReasons];
  * - in both cases the app's own recent log lines, which still hold the

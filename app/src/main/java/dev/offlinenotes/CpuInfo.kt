@@ -17,7 +17,7 @@ object CpuInfo {
     }
 
     /**
-     * Threads for Whisper and the LLM: the fast cores, at most 6. Slow cores make
+     * Threads for Parakeet and the LLM: the fast cores, at most 6. Slow cores make
      * every step wait for the slowest thread, and more than 6 threads saturate
      * memory bandwidth on a phone without speeding anything up.
      */

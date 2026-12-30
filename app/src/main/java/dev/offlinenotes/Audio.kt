@@ -16,8 +16,8 @@ const val SAMPLE_RATE = 16_000
 /**
  * Decodes any audio file Android can read (WAV, MP3, M4A/AAC, OGG/Opus — the
  * formats a Plaud export or a phone recorder produces) to 16 kHz mono 16-bit
- * PCM in [out], which [PcmWindows] then reads for Whisper a few minutes at a
- * time. Nothing is held in memory, so the length of the meeting does not matter
+ * PCM in [out], which [PcmWindows] then reads for the speech model a minute
+ * at a time. Nothing is held in memory, so the length of the meeting does not matter
  * (an hour is 115 MB on disk).
  */
 object AudioDecoder {
@@ -163,7 +163,7 @@ internal class PcmSink(file: File) : AutoCloseable {
  * about [windowSec] seconds. Each window ends at the quietest 100 ms in its
  * last 10 seconds, so a cut rarely splits a word.
  */
-class PcmWindows(private val file: File, private val windowSec: Int = 180) {
+class PcmWindows(private val file: File, private val windowSec: Int = 60) {
     val totalSamples: Long get() = file.length() / 2
 
     fun forEach(block: (samples: FloatArray, startSample: Long) -> Unit) {

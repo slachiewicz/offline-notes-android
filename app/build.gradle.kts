@@ -93,7 +93,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    // Parakeet runs on sherpa-onnx; Whisper and the LLMs stay on ggml (src/main/cpp).
+    // Parakeet runs on sherpa-onnx; the LLMs run on ggml (src/main/cpp).
     implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.3@aar")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))

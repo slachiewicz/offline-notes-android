@@ -2,11 +2,11 @@ package dev.offlinenotes
 
 /**
  * The meeting language, chosen by the user before recording or importing. It
- * fixes the Whisper language and picks the note model: Bielik for Polish,
+ * fixes the language of the transcript and picks the note model: Bielik for Polish,
  * Gemma for English.
  */
 enum class Language(
-    val whisperCode: String,
+    val code: String,
     val label: String,
     val llm: ModelFile,
     val nCtx: Int,

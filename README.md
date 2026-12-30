@@ -17,11 +17,8 @@ The user picks the meeting language before each recording or import:
 | Polski | tinyasr | Bielik 1.5B v3 Instruct, Q4_0 (0.91 GB) |
 | English | tinyasr | Gemma 3 1B Instruct, Q4_K_M (0.81 GB) |
 
-A transcript needs only the 0.07 GB of tinyasr. The other speech models are
-choices for files in the settings; the app names a model that is chosen but missing.
-
-Whisper large-v3-turbo Q5_0 (0.57 GB) is a choice for files. It runs with the
-chosen language forced, not detected.
+A transcript needs only the 0.07 GB of tinyasr. Parakeet is another choice
+for files in the settings; the app names a model that is chosen but missing.
 
 Parakeet TDT 0.6B v3 (NVIDIA, int8 for sherpa-onnx, 0.67 GB in four files) is an
 option for files. It detects the language itself among 25 European ones, adds
@@ -59,11 +56,10 @@ The note model is loaded only when a note is asked for, and stays loaded until
 the note is done, so a long meeting noted in parts loads it once.
 
 tinyasr reads a file in one pass from start to end and finds the pauses itself.
-Whisper and Parakeet get it in windows, of about three minutes and one minute.
-Each window ends at the quietest 100 ms in its last 10 seconds, so a cut rarely
-splits a word, and Whisper gets the end of the text so far as a prompt. The
-decoded audio goes to a temporary file (115 MB per hour), not to memory, so the
-length of the meeting does not matter.
+Parakeet gets it in windows of about a minute. Each window ends at the quietest
+100 ms in its last 10 seconds, so a cut rarely splits a word. The decoded
+audio goes to a temporary file (115 MB per hour), not to memory, so the length of
+the meeting does not matter.
 
 The "Transkrypcje" list shows every saved transcript. A tap opens it, to read, copy
 or share it, or to make a note from it later.
@@ -93,9 +89,8 @@ it.
 A Plaud device cannot be a live source: it stores audio on the device and its
 SDK syncs finished files only. Use the phone microphone or a USB-C microphone.
 
-Native code: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 and
-[llama.cpp](https://github.com/ggml-org/llama.cpp) v1.1.1, fetched by CMake at
-build time and sharing one copy of ggml. Parakeet runs on
+Native code: [llama.cpp](https://github.com/ggml-org/llama.cpp) v1.1.1,
+fetched by CMake at build time. Parakeet runs on
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v2.0.3 (ONNX Runtime), from JitPack.
 [tinyasr](https://github.com/dkaraush/tinyasr) is pinned to a commit and built with cargo.
 
@@ -105,7 +100,7 @@ The app runs on Android 10 or later (API 29), on arm64 phones only.
 
 Needs JDK 17 or later and the Android SDK; the Android Gradle plugin installs
 the NDK and CMake 3.31.6 on first build. The first build also downloads
-llama.cpp, whisper.cpp and tinyasr.
+llama.cpp and tinyasr.
 
 tinyasr is written in Rust, so the build also needs
 [rustup](https://rustup.rs) with the Android target (Homebrew's `rust` has no
@@ -159,8 +154,7 @@ The app is licensed under the [Apache License 2.0](LICENSE).
 
 The models are downloaded at first use and are not part of this repository. They
 come under their own terms: Bielik (SpeakLeash) under Apache 2.0, Gemma under the
-Gemma Terms of Use, Whisper (OpenAI) under MIT, and Parakeet (NVIDIA) under
-CC-BY-4.0, tinyasr (Telegram) under Apache 2.0
-with Silero VAD under MIT. whisper.cpp and llama.cpp are MIT-licensed, sherpa-onnx and tinyasr Apache 2.0.
+Gemma Terms of Use, Parakeet (NVIDIA) under CC-BY-4.0, and tinyasr (Telegram)
+under Apache 2.0 with Silero VAD under MIT. llama.cpp is MIT-licensed, sherpa-onnx and tinyasr Apache 2.0.
 
 Thanks to [SpeakLeash](https://speakleash.org) for the open Polish Bielik model.
