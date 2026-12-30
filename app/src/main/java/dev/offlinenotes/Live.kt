@@ -15,7 +15,7 @@ data class LiveState(
 /** Transcript finished by [LiveSink.finish]; not [complete] when the model failed on the way. */
 data class LiveTranscript(val timestamped: String, val complete: Boolean = true)
 
-/** Takes the microphone stream during a recording and turns it into text; see [SpeechModel.liveSink]. */
+/** Takes the microphone stream during a recording and turns it into text; see [TinyasrTranscriber]. */
 interface LiveSink {
     /** Called from the recording thread; must not block it. */
     fun feed(pcm: ShortArray, n: Int)
@@ -24,7 +24,7 @@ interface LiveSink {
     fun finish(): LiveTranscript
 }
 
-/** The live text on screen: one place, whichever model writes it. */
+/** The live text on screen. */
 object Live {
     internal val _state = MutableStateFlow(LiveState())
     val state: StateFlow<LiveState> = _state

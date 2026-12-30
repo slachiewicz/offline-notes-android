@@ -24,7 +24,6 @@ data class UiState(
     val askLanguageFor: Source? = null,
     val liveTranscription: Boolean = true,  // show text during the meeting
     val accurateFinalPass: Boolean = false, // after a live recording, transcribe the file again
-    val liveModelIds: Map<Language, String> = Language.entries.associateWith { SpeechModel.Tinyasr.id },
     val fileModelId: String = SpeechModel.Tinyasr.id, // files, and the pass above
     val deleteRecording: Boolean = false,   // drop the audio once the transcript exists, instead of compressing it
     val downloads: Map<String, Float> = emptyMap(), // model id -> fraction
@@ -53,12 +52,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _ui = MutableStateFlow(
         UiState().let { d ->
-            d.copy(
-                liveModelIds = Language.entries.associateWith { l ->
-                    prefs.getString("liveModel.${l.name}", null) ?: d.liveModelIds.getValue(l)
-                },
-                fileModelId = prefs.getString("fileModel", null) ?: d.fileModelId,
-            )
+            d.copy(fileModelId = prefs.getString("fileModel", null) ?: d.fileModelId)
         },
     )
     val ui: StateFlow<UiState> = _ui
@@ -75,24 +69,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLive(v: Boolean) = _ui.update { it.copy(liveTranscription = v) }
     fun setAccurateFinalPass(v: Boolean) = _ui.update { it.copy(accurateFinalPass = v) }
     fun setDeleteRecording(v: Boolean) = _ui.update { it.copy(deleteRecording = v) }
-    /** The choices are kept across app starts, unlike the switches above. */
-    fun setLiveModel(lang: Language, m: SpeechModel) {
-        prefs.edit().putString("liveModel.${lang.name}", m.id).apply()
-        _ui.update { it.copy(liveModelIds = it.liveModelIds + (lang to m.id)) }
-    }
 
+    /** The choice is kept across app starts, unlike the switches above. */
     fun setFileModel(m: SpeechModel) {
         prefs.edit().putString("fileModel", m.id).apply()
         _ui.update { it.copy(fileModelId = m.id) }
     }
 
-    /** Model for live text during a recording in [lang], or null when live mode is off. */
-    fun liveModel(lang: Language): SpeechModel? =
-        if (!_ui.value.liveTranscription) null
-        else SpeechModel.byId(_ui.value.liveModelIds[lang])?.takeIf { it.forLive } ?: SpeechModel.Tinyasr
-
     /** Model for transcribing a whole file. */
-    private fun fileModel(): SpeechModel = SpeechModel.byId(_ui.value.fileModelId)?.takeIf { it.forFiles } ?: SpeechModel.Tinyasr
+    private fun fileModel(): SpeechModel = SpeechModel.byId(_ui.value.fileModelId) ?: SpeechModel.Tinyasr
 
     fun clearResult() {
         NoteRunner.clear()
@@ -100,8 +85,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Labels of the models this job needs that are not downloaded yet. */
-    private fun missingModels(src: Source, lang: Language): List<String> {
-        val live = if (src is Source.NewRecording) liveModel(lang) else null
+    private fun missingModels(src: Source): List<String> {
+        val live = if (src is Source.NewRecording && _ui.value.liveTranscription) SpeechModel.Tinyasr else null
         val file = if (live == null || _ui.value.accurateFinalPass) fileModel() else null
         return listOfNotNull(live, file).distinctBy { it.id }.filterNot { it.isReady(ctx) }.map { it.label }
     }
@@ -110,7 +95,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun languageChosen(lang: Language, startRecording: () -> Unit) {
         val src = _ui.value.askLanguageFor ?: return
         _ui.update { it.copy(askLanguageFor = null) }
-        val missing = missingModels(src, lang)
+        val missing = missingModels(src)
         if (missing.isNotEmpty()) {
             _ui.update { it.copy(error = "Brakuje modeli: ${missing.joinToString()}. Pobierz je w ustawieniach.") }
             return
@@ -140,7 +125,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The chosen model may be missing here: it is checked before a recording only
             // when the recording is known to need it. Use one that is downloaded.
             val speech = fileModel().takeIf { it.isReady(ctx) }
-                ?: SpeechModel.all.firstOrNull { it.forFiles && it.isReady(ctx) } ?: fileModel()
+                ?: SpeechModel.all.firstOrNull { it.isReady(ctx) } ?: fileModel()
             start(NoteRequest(lang, audio = Uri.fromFile(wav), speech = speech, recording = wav, deleteRecording = del))
         }
     }

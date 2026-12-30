@@ -24,7 +24,7 @@ interface Asr : AutoCloseable {
     fun progress(): Int
 }
 
-/** A speech model the user can pick: what to download, and how to open it. */
+/** A speech model the user can pick for files: what to download, and how to open it. */
 sealed class SpeechModel(val id: String, val label: String, val files: List<ModelFile>) {
     fun isReady(ctx: Context) = files.all { it.isReady(ctx) }
     val sizeBytes get() = files.sumOf { it.sizeBytes }
@@ -32,14 +32,6 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     /** Seconds of audio per call when transcribing a whole file; cuts fall in the quietest spot. */
     abstract val windowSec: Int
     abstract fun open(ctx: Context, lang: Language, threads: Int): Asr
-
-    /** Whether the model streams, so it can write live text during a recording. */
-    open val forLive = false
-    open fun liveSink(ctx: Context, lang: Language): LiveSink =
-        throw UnsupportedOperationException("$label działa tylko na plikach")
-
-    /** False for a model that only does live text. */
-    open val forFiles = true
 
     class Whisper(val file: ModelFile) : SpeechModel(file.fileName, file.label, listOf(file)) {
         override val windowSec = 180
@@ -53,22 +45,8 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
     }
 
     /**
-     * NVIDIA Nemotron 3.5 ASR Streaming: a true streaming model for live text,
-     * with the language forced. Weaker than Parakeet in Polish (NVIDIA's FLEURS
-     * WER 16.6% against 7.3%), so it is offered for live text only.
-     */
-    data object Nemotron : SpeechModel("nemotron-3.5-streaming", "Nemotron 3.5 Streaming (NVIDIA, na żywo)", Models.nemotronFiles) {
-        override val windowSec = 60
-        override val forFiles = false
-        override val forLive = true
-        override fun open(ctx: Context, lang: Language, threads: Int): Asr =
-            throw UnsupportedOperationException("Nemotron działa tylko na żywo")
-        override fun liveSink(ctx: Context, lang: Language): LiveSink = StreamingTranscriber(ctx, this, lang)
-    }
-
-    /**
      * Telegram's tinyasr, with one small language pack for Polish and one for
-     * English, both downloaded together. It streams live text and has a separate,
+     * English, both downloaded together. It also writes the live text, and has a separate,
      * much faster pass for files; the language is forced in both. Either can
      * leave out stretches of fast talk.
      */
@@ -79,14 +57,12 @@ sealed class SpeechModel(val id: String, val label: String, val files: List<Mode
         // It reads across windows and cuts at pauses itself; the window only bounds
         // the audio held in memory.
         override val windowSec = 60
-        override val forLive = true
         override fun open(ctx: Context, lang: Language, threads: Int): Asr = TinyasrAsr(ctx, lang)
-        override fun liveSink(ctx: Context, lang: Language): LiveSink = TinyasrTranscriber(ctx, lang)
     }
 
     companion object {
         val all: List<SpeechModel> by lazy {
-            listOf(Tinyasr, Whisper(Models.whisperTurbo), Parakeet, Nemotron)
+            listOf(Tinyasr, Whisper(Models.whisperTurbo), Parakeet)
         }
         fun byId(id: String?): SpeechModel? = all.firstOrNull { it.id == id }
     }

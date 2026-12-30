@@ -45,18 +45,18 @@ class RecordingService : Service() {
         private const val ACTION_STOP = "stop"
         private const val CHANNEL = "recording"
         private const val EXTRA_LANG = "lang"
-        private const val EXTRA_LIVE_MODEL = "liveModel"
+        private const val EXTRA_LIVE = "live"
 
         private val _state = MutableStateFlow(RecState())
         val state: StateFlow<RecState> = _state
 
-        /** [liveModel] non-null turns on live transcription with that model. */
-        fun start(ctx: Context, lang: Language, liveModel: SpeechModel?) {
+        /** [live] turns on live transcription, with tinyasr. */
+        fun start(ctx: Context, lang: Language, live: Boolean) {
             _state.value = RecState() // forget the previous recording's file and transcript
             ctx.startForegroundService(
                 Intent(ctx, RecordingService::class.java).setAction(ACTION_START)
                     .putExtra(EXTRA_LANG, lang.name)
-                    .putExtra(EXTRA_LIVE_MODEL, liveModel?.id),
+                    .putExtra(EXTRA_LIVE, live),
             )
         }
 
@@ -78,7 +78,7 @@ class RecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> if (!running) begin(
                 Language.valueOf(intent.getStringExtra(EXTRA_LANG) ?: Language.PL.name),
-                SpeechModel.byId(intent.getStringExtra(EXTRA_LIVE_MODEL)),
+                intent.getBooleanExtra(EXTRA_LIVE, false),
             )
             ACTION_STOP -> finish()
         }
@@ -86,7 +86,7 @@ class RecordingService : Service() {
     }
 
     @SuppressLint("MissingPermission") // checked by the UI before starting
-    private fun begin(lang: Language, liveModel: SpeechModel?) {
+    private fun begin(lang: Language, liveText: Boolean) {
         check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Nagrywanie", NotificationManager.IMPORTANCE_LOW))
@@ -123,7 +123,7 @@ class RecordingService : Service() {
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "offlinenotes:recording")
             .apply { acquire(12L * 60 * 60 * 1000) }
 
-        val live = liveModel?.liveSink(this, lang)
+        val live: LiveSink? = if (liveText) TinyasrTranscriber(this, lang) else null
 
         running = true
         _state.value = RecState(recording = true, file = file, lang = lang)

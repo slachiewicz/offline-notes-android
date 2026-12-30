@@ -763,7 +763,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LanguageCard(lang: Language, title: String, detail: String, badge: Color, onBadge: Color) {
         Surface(
-            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.liveModel(lang)) } },
+            onClick = { vm.languageChosen(lang) { RecordingService.start(this, lang, vm.ui.value.liveTranscription) } },
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -792,18 +792,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("Transkrypcja", style = MaterialTheme.typography.titleMedium)
                 Toggle(ui.liveTranscription, vm::setLive, "Na żywo podczas nagrywania", "Tekst widać w trakcie spotkania")
-                Language.entries.forEach { l ->
-                    ModelChoice(
-                        "Model na żywo: ${l.label}", SpeechModel.all.filter { it.forLive }, ui.liveModelIds.getValue(l), ui.modelsVersion,
-                        { m -> vm.setLiveModel(l, m) }, enabled = ui.liveTranscription,
-                    )
-                }
                 Toggle(
                     ui.accurateFinalPass, vm::setAccurateFinalPass, "Druga transkrypcja po spotkaniu",
                     "Jeszcze raz całe nagranie modelem dla plików", enabled = ui.liveTranscription,
                 )
                 ModelChoice(
-                    "Model dla plików", SpeechModel.all.filter { it.forFiles }, ui.fileModelId, ui.modelsVersion, vm::setFileModel,
+                    "Model dla plików", SpeechModel.all, ui.fileModelId, ui.modelsVersion, vm::setFileModel,
                 )
                 Toggle(
                     ui.deleteRecording, vm::setDeleteRecording, "Usuń nagranie po transkrypcji",
